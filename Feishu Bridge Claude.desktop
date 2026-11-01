@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Feishu Bridge Claude
+Comment=飞书远程操控 Claude Code：打开桥接的配置页
+# 用 %k（这个 .desktop 自己的位置）往上找项目根，再交给 setup/launch-ui.sh——
+# 和 macOS 的 .app、Windows 的 exe 走同一条路。层级不写死，项目换目录也不用改。
+# 找不到时用 notify-send 说一声：双击场景没有终端，静默失败等于「点了没反应」。
+Exec=sh -c 'k="$1"; case "$k" in file://*) k="${k#file://}";; esac; d=$(dirname "$k"); while [ ! -f "$d/setup/launch-ui.sh" ]; do u=$(dirname "$d"); [ "$u" = "$d" ] && break; d="$u"; done; if [ -f "$d/setup/launch-ui.sh" ]; then exec sh "$d/setup/launch-ui.sh"; fi; command -v notify-send >/dev/null 2>&1 && notify-send "Feishu 配置页" "找不到项目目录，请把这个文件放回 feishu-bridge-claude 里再双击"; exit 1' launcher %k
+Terminal=false
+Icon=feishu-bridge-config
+Categories=Development;

@@ -28,6 +28,37 @@ const system = require('./system');
 const RESTART = require('./restart');
 
 const PAGE_FILE = path.join(__dirname, 'page.html');
+// 应用图标（品牌标志、标签页、独立窗口的任务栏图标都取它）
+const ICON_FILES = {
+  '/icon.png': path.join(__dirname, 'icon.png'),
+  '/icon-180.png': path.join(__dirname, 'icon-180.png'),
+  '/icon-512.png': path.join(__dirname, 'icon-512.png'),
+  // 多尺寸 ico（16/24/32/48/64/128/256）。浏览器和 Windows 任务栏会挑最接近的尺寸用，
+  // 比拿一张 256 的 PNG 去缩到 32 清晰得多——缩得糊就是「桌面图标看着发虚」的来源。
+  '/favicon.ico': { file: path.join(__dirname, 'favicon.ico'), type: 'image/x-icon' },
+};
+
+// 站点清单。`--app` 打开的独立窗口会读它：窗口图标取 manifest 里的 512 图，
+// 而不是 favicon。这一条是任务栏图标清不清晰的关键——favicon 那条路 Chromium
+// 只按 16px 取图再放大到 48，再怎么给出多尺寸帧也救不回来（实测窗口拿到的一直是
+// 由 16px 放大的位图，边缘能量只有原图的四分之一）。
+function manifest() {
+  return JSON.stringify({
+    name: 'Feishu Bridge Claude 配置',
+    short_name: 'Feishu Bridge',
+    description: '飞书远程操控本机 Claude Code 窗口的桥接配置页',
+    start_url: '/',
+    scope: '/',
+    display: 'standalone',
+    background_color: '#ffffff',
+    theme_color: '#e8783a',
+    icons: [
+      { src: '/icon-180.png', sizes: '180x180', type: 'image/png' },
+      { src: '/icon.png', sizes: '256x256', type: 'image/png' },
+      { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ],
+  });
+}
 const BODY_LIMIT = 1024 * 1024;   // 配置不可能有 1MB；超过就是被打错了地址
 
 // 顶层的 `_说明` 这类字段是写给人看的备注，不渲染也不写回。
@@ -276,11 +307,45 @@ function createServer({ token, onActivity }) {
       return res.end(html);
     }
 
-    // 浏览器每次都会来要图标。返回 204 而不是让它 404——日志里少一条噪音，
-    // 也不需要为这个页面维护一个图片资源。
-    if (req.method === 'GET' && p === '/favicon.ico') {
-      res.writeHead(204);
+    // 保活：页面开着的时候每几分钟戳一下，否则「15 分钟没人操作就退出」会把
+    // 窗口留在一个已经死掉的页面上——点保存才发现连不上，很莫名其妙。
+    // 关掉窗口后没人再戳，超时照常生效。
+    if (req.method === 'GET' && p === '/ping') {
+      res.writeHead(204, { 'Cache-Control': 'no-store' });
       return res.end();
+    }
+
+    // /app.json 就是站点清单：--app 窗口靠它拿高清图标（见上面 manifest() 的说明）。
+    if (req.method === 'GET' && p === '/app.json') {
+      const body = manifest();
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Content-Length': Buffer.byteLength(body),
+        'Cache-Control': 'no-cache',
+      });
+      return res.end(body);
+    }
+
+    // 图标：静态资源，不需要令牌（页面本身也不需要）。
+    // /favicon.ico 也走这里——浏览器在没读到 <link rel=icon> 时会去要它，
+    // 直接给 PNG，省得再维护一份 .ico。
+    if (req.method === 'GET' && ICON_FILES[p]) {
+      const spec = ICON_FILES[p];
+      const file = typeof spec === 'string' ? spec : spec.file;
+      const type = typeof spec === 'string' ? 'image/png' : spec.type;
+      try {
+        const buf = fs.readFileSync(file);
+        res.writeHead(200, {
+          'Content-Type': type,
+          'Content-Length': buf.length,
+          // 图标会随版本变，缓存住的话换了图也看不到新样子
+          'Cache-Control': 'no-cache',
+        });
+        return res.end(buf);
+      } catch (_) {
+        res.writeHead(404);
+        return res.end();
+      }
     }
 
     if (!p.startsWith('/api/')) return json(res, 404, { ok: false, errors: ['没有这个路径'] });

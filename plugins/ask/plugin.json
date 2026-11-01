@@ -19,7 +19,7 @@
       "default": 180,
       "minimum": 10,
       "maximum": 3600,
-      "title": "多久没动键鼠算「人不在」",
+      "title": "多久没动键鼠算「人不在」", "unit": "秒",
       "description": "默认 180 秒。调大=更容易判成你在电脑前；调小=更容易推卡片。",
       "ui:group": "在场判定",
       "ui:widget": "number"
@@ -29,7 +29,7 @@
       "default": 1800,
       "minimum": 60,
       "maximum": 1800,
-      "title": "人不在时最多等多久",
+      "title": "人不在时最多等多久", "unit": "秒",
       "description": "默认 1800 秒（30 分钟）。上限就是 1800：hook 超时是 1900 秒，填得更大只会让卡片还没等到就被系统先收走。",
       "ui:group": "等待",
       "ui:widget": "number"

@@ -1,0 +1,134 @@
+{
+  "id": "auto-reply",
+  "name": "自动回复",
+  "version": "1.0.0",
+  "description": "按你定的策略，在会话安静下来、停下来等你、或者卡在错误上时，自动替你说一句话把它接着推下去。",
+  "core": false,
+  "depends": ["core"],
+  "config": {
+    "enabled": {
+      "type": "boolean",
+      "default": true,
+      "title": "启用自动回复",
+      "description": "关掉后一条策略都不会触发，行为与没装这个插件一样。",
+      "ui:group": "总开关",
+      "ui:widget": "switch"
+    },
+    "pollSeconds": {
+      "type": "integer",
+      "default": 5,
+      "minimum": 2,
+      "maximum": 120,
+      "title": "多久看一次会话状态", "unit": "秒",
+      "description": "常驻进程按这个间隔检查每个窗口：是不是停下来了、静了多久、最后那句说了什么。调大省资源，调小反应更快。",
+      "ui:group": "总开关",
+      "ui:widget": "number"
+    },
+    "cooldownSeconds": {
+      "type": "integer",
+      "default": 60,
+      "minimum": 10,
+      "maximum": 86400,
+      "title": "同一窗口两次自动回复至少隔多久", "unit": "秒",
+      "description": "兜底节奏：无论命中哪条策略，同一窗口在这个时间内最多自动回一次。上游报错常常十几秒后又来一次，默认 60 秒；调得太大，第二次卡住就只能干等。担心刷屏可以往大调。",
+      "ui:group": "总开关",
+      "ui:widget": "number"
+    },
+    "policies": {
+      "type": "array",
+      "default": [
+        {
+          "reply": "会话刚才卡住了，继续完成任务",
+          "enabled": true,
+          "triggers": [
+            { "when": "stopped", "match": [
+              { "mode": "prefix", "text": "API Error:" },
+              { "mode": "prefix", "text": "[reasoning unavailable]" }
+            ] }
+          ]
+        },
+        {
+          "reply": "继续刚才那件事",
+          "enabled": false,
+          "triggers": [
+            { "when": "stopped", "afterSeconds": 900 },
+            { "when": "busy", "busySeconds": 1800 }
+          ]
+        }
+      ],
+      "title": "策略",
+      "description": "任意一个触发条件命中就发这句话。",
+      "ui:group": "策略",
+      "ui:widget": "cards",
+      "ui:itemTitle": "reply",
+      "ui:itemEnabled": "enabled",
+      "ui:itemAdd": {
+        "reply": "继续",
+        "enabled": false,
+        "triggers": [{ "when": "stopped", "match": [] }]
+      },
+      "ui:itemSummary": [
+        { "field": "when", "kind": "trigger", "from": "triggers" },
+        { "field": "match", "kind": "list", "from": "triggers", "text": "text" },
+        { "field": "afterSeconds", "kind": "text", "prefix": "结束后等 ", "suffix": " 秒", "from": "triggers",
+          "hideZero": true },
+        { "field": "busySeconds", "kind": "text", "prefix": "运行超过 ", "suffix": " 秒", "from": "triggers" }
+      ],
+      "ui:fields": {
+        "reply": { "title": "自动回复", "type": "textarea" },
+        "triggers": {
+          "title": "触发条件",
+          "type": "triggers",
+          "item": {
+            "when": {
+              "title": "什么时候",
+              "type": "select",
+              "inline": "when-line",
+              "options": [
+                { "value": "stopped", "label": "这一轮结束了" },
+                { "value": "busy", "label": "还在跑，而且跑了很久" }
+              ]
+            },
+            "afterSeconds": {
+              "title": "",
+              "type": "number",
+              "default": 0,
+              "suffix": "秒后（0 = 一结束就判）",
+              "inline": "when-line",
+              "showIf": { "field": "when", "equals": "stopped" }
+            },
+            "busySeconds": {
+              "title": "",
+              "type": "number",
+              "default": 1800,
+              "suffix": "秒还没停",
+              "inline": "when-line",
+              "showIf": { "field": "when", "equals": "busy" }
+            },
+            "match": {
+              "title": "匹配文本（可选）",
+              "type": "list",
+              "showIf": { "field": "when", "notEquals": "busy" },
+              "rowDefault": { "mode": "prefix", "text": "" },
+              "item": {
+                "mode": {
+                  "type": "select",
+                  "title": "",
+                  "options": [
+                    { "value": "prefix", "label": "开头是" },
+                    { "value": "contains", "label": "包含" },
+                    { "value": "regex", "label": "匹配正则" }
+                  ]
+                },
+                "text": { "type": "text", "title": "", "required": true, "placeholder": "API Error:" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "services": {
+    "watcher": "index.js"
+  }
+}

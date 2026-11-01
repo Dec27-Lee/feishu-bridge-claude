@@ -7,7 +7,13 @@ config.json
 
 # 构建产物
 platform/win32/presence.exe
+platform/win32/window-icon.exe
+# 双击入口就放在项目根目录，由 node setup/install.js --build 编译出来
+/Feishu Bridge Claude.exe
 *.tmp
+
+# 配置页保存前留的备份
+config.json.bridge-bak
 
 # 系统垃圾
 .DS_Store

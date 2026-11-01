@@ -21,7 +21,7 @@
       "default": 1800,
       "minimum": 60,
       "maximum": 1800,
-      "title": "人不在时最多等多久",
+      "title": "人不在时最多等多久", "unit": "秒",
       "description": "默认 1800 秒。上限就是 1800：hook 超时是 1900 秒，填得更大只会让卡片还没等到就被系统先收走。",
       "ui:group": "等待",
       "ui:widget": "number"

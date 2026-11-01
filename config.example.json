@@ -24,6 +24,34 @@
       "awayWaitSeconds": 1800,
       "notifyWhenPresent": true
     },
+    "auto-reply": {
+      "enabled": true,
+      "pollSeconds": 5,
+      "cooldownSeconds": 60,
+      "policies": [
+        {
+          "reply": "会话刚才卡住了，继续完成任务",
+          "enabled": true,
+          "triggers": [
+            {
+              "when": "stopped",
+              "match": [
+                { "mode": "prefix", "text": "API Error:" },
+                { "mode": "prefix", "text": "[reasoning unavailable]" }
+              ]
+            }
+          ]
+        },
+        {
+          "reply": "继续刚才那件事",
+          "enabled": false,
+          "triggers": [
+            { "when": "stopped", "afterSeconds": 900 },
+            { "when": "busy", "busySeconds": 1800 }
+          ]
+        }
+      ]
+    },
     "notify": {
       "threadMode": true,
       "chunkChars": 4000,

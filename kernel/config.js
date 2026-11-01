@@ -13,6 +13,8 @@
 //   title     给人看的字段名（前端表单的标签、安装器的提示语）
 //   description  一句话说明，写「改了会怎样」
 //   minimum / maximum / pattern   数值与字符串约束
+//   unit      数值项的单位（秒 / 字 / 天…）。**只在这里写一次**，配置页会补进标签
+//             并在输入框右边跟一个；标题里不要再手写「（秒）」，两处维护必然漂移
 //   values    type=enum 时的候选值 [{ value, label }]
 //   ui:widget 'switch' | 'number' | 'text' | 'textarea' | 'select' | 'path' | 'password'
 //   ui:group  分组名，前端按它分栏
@@ -134,6 +136,8 @@ function toJsonSchema(schema, meta) {
     } else {
       p.type = t;
     }
+    // 默认值的结构也是给前端看的：数组型配置要据此推出「一条里有哪几个字段」，
+    // 才能把 JSON 文本框换成逐条的卡片 + 弹窗。没有默认值时前端退回 JSON 编辑。
     if (spec.default !== undefined) p.default = spec.default;
     if (spec.minimum !== undefined) p.minimum = spec.minimum;
     if (spec.maximum !== undefined) p.maximum = spec.maximum;
@@ -146,6 +150,17 @@ function toJsonSchema(schema, meta) {
     if (spec['ui:group']) ui.group = spec['ui:group'];
     if (spec['ui:page']) ui.page = spec['ui:page'];
     if (spec.secret) ui.secret = true;
+    // 结构化编辑器的说明：一条里有哪几个字段、每个怎么编辑、怎么概括成一行。
+    // 前端不认识任何具体字段名，全靠这里的声明——加一种新的数组型配置，
+    // 只要在 schema 里写清 ui:fields / ui:itemSummary，页面不用改。
+    // 单位只在这里写一次：配置页把「（单位）」补进标题，也在输入框右边跟一个。
+    // 以前各字段自己在标题里写「（小时）」，漏一个就在界面上变成没有量纲的数字。
+    if (spec.unit) ui.unit = spec.unit;
+    if (spec['ui:fields']) ui.fields = spec['ui:fields'];
+    if (spec['ui:itemTitle']) ui.itemTitle = spec['ui:itemTitle'];
+    if (spec['ui:itemSummary']) ui.itemSummary = spec['ui:itemSummary'];
+    if (spec['ui:itemEnabled']) ui.itemEnabled = spec['ui:itemEnabled'];
+    if (spec['ui:itemAdd']) ui.itemAdd = spec['ui:itemAdd'];
     if (spec.values) {
       ui.options = spec.values.map((x) => (typeof x === 'object'
         ? { value: x.value, label: x.label || String(x.value) }
@@ -259,6 +274,7 @@ const TOP_SCHEMA = {
     default: 200000,
     minimum: 1000,
     title: '上下文窗口上限',
+    unit: 'token',
     description: '通知卡片上用量百分比的分母。默认读 HUD 缓存里的真实值（推荐，能跟着模型换代走）；只有缓存取不到时才用这里的值。',
     'ui:page': 'feishu',
     'ui:group': '显示',
@@ -270,31 +286,36 @@ const TOP_SCHEMA = {
     minimum: 200,
     maximum: 30000,
     title: '长回复分段字数',
+    unit: '字',
     description: '超过这个长度的回复会拆成多条消息。',
     'ui:page': 'feishu',
     'ui:group': '显示',
     'ui:widget': 'number',
   },
   sessionTtlHours: {
-    type: 'integer', default: 48, minimum: 1, title: '会话记录保留（小时）',
+    type: 'integer', default: 48, minimum: 1, title: '会话记录保留',
+    unit: '小时',
     description: '窗口关掉后，它在飞书这头的记录留多久。超时自动清掉。',
     'ui:page': 'general',
     'ui:group': '清理', 'ui:widget': 'number',
   },
   mappingTtlDays: {
-    type: 'integer', default: 14, minimum: 1, title: '消息映射保留（天）',
+    type: 'integer', default: 14, minimum: 1, title: '消息映射保留',
+    unit: '天',
     description: '「这条飞书消息对应哪个窗口」的记录保留多久。删早了，旧话题里的回复就找不到窗口。',
     'ui:page': 'general',
     'ui:group': '清理', 'ui:widget': 'number',
   },
   imageTtlDays: {
-    type: 'integer', default: 7, minimum: 1, title: '图片保留（天）',
+    type: 'integer', default: 7, minimum: 1, title: '图片保留',
+    unit: '天',
     description: '飞书发来的图片下载到本地后保留多久。按日期目录整目录删，每小时检查一次。',
     'ui:page': 'general',
     'ui:group': '清理', 'ui:widget': 'number',
   },
   maxLogBytes: {
-    type: 'integer', default: 5242880, minimum: 65536, title: '单个日志上限（字节）',
+    type: 'integer', default: 5242880, minimum: 65536, title: '单个日志上限',
+    unit: '字节',
     description: '某个日志超过这个大小就只留尾部一半。默认 5MB。',
     'ui:page': 'general',
     'ui:group': '清理', 'ui:widget': 'number',

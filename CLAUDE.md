@@ -55,8 +55,14 @@ kernel/           与业务无关的基础设施
 
 platform/         平台差异，三个平台各自自洽、互不引用
   win32/          presence.cs（编译成 exe）+ VBS 开窗 + 启动文件夹自启
+                  config-ui-launcher.cs（启动壳子源文件，编译产物在根目录）
+                  window-icon.cs（编译成 exe：把任务栏图标换成真 48px，陪窗口到关闭）
   darwin/         presence.sh（ioreg + CGSession）+ osascript 开窗 + launchd
   linux/          presence.sh（xprintidle + loginctl）+ 终端探测开窗 + systemd
+
+Feishu Bridge Claude.exe/.app/.desktop   双击入口，**放在项目根目录**
+                 编译产物（win32）与随仓库分发的壳子（darwin/linux），
+                 都靠自己向上找 setup/launch-ui.js 定位根目录。
 
 plugins/          业务功能，可增删
   core/           路由 + 开窗 + 恢复会话（必需）
@@ -64,6 +70,7 @@ plugins/          业务功能，可增删
   permission/     远程点权限确认
   notify/         任务完成通知
   status/         话题里的实时状态卡（原地刷新，不产生新消息）
+  auto-reply/     按策略自动回复（常驻巡检，不挂 hook）
 
 setup/            安装、联调、更新、自测（都是给 AI 用的）
   check.js        环境体检（静态），--json 给 AI
@@ -73,8 +80,13 @@ setup/            安装、联调、更新、自测（都是给 AI 用的）
   move.js         换目录：停进程 → 复制 → 改 hooks/cc-switch/自启 → 重启 → 体检
   release.js      发 GitHub Release（正文取自 CHANGELOG 的对应小节）
   config-ui.js    可视化配置页（读 schema 渲染，写成 config-ui/server.js + page.html）
+  launch-ui.js    双击启动配置页：复用已在跑的实例，否则起一个再开浏览器
+  launch-ui.sh    mac/Linux 壳子共用：补 node 的 PATH，再转给 launch-ui.js
+                  （platform/<系统>/ 下的 exe / .app / .desktop 都只是调它）
   hooks-config.js hooks 内容定义（settings 和 cc-switch 共用同一份）
   feishu/         权限与事件清单（可整段导入后台）
+  icons/          图标生成器（gen-icons.cs）：从一张大图出 favicon / 应用图标 / .app 的 icns
+                  产物都进仓库，平时不用重跑；改图或换图时才用（用法见文件头）
   selftest/       沙箱自测：伪造 lark-cli 跑通主链路，不碰真实配置
 
 docs/             见上面的文档分工表

@@ -183,7 +183,7 @@ async function main() {
   `], { cwd: ROOT, encoding: 'utf8', env: env(p) });
   let loaded = [];
   try { loaded = JSON.parse(pluginLoad.stdout.trim()); } catch (_) {}
-  check('全部插件加载', loaded.length === 5, loaded.map((x) => x.id).join(','));
+  check('全部插件加载', loaded.length === 6, loaded.map((x) => x.id).join(','));
   check('core 有服务与 SessionStart hook',
     loaded.some((x) => x.id === 'core' && x.services.length === 1 && x.hooks.includes('SessionStart')));
   check('ask 带 PreToolUse hook', loaded.some((x) => x.id === 'ask' && x.hooks.includes('PreToolUse')));
@@ -191,6 +191,9 @@ async function main() {
     loaded.some((x) => x.id === 'permission' && x.hooks.includes('PermissionRequest')));
   check('notify 带 Stop 与 Notification', loaded.some((x) => x.id === 'notify'
     && x.hooks.includes('Stop') && x.hooks.includes('Notification')));
+  // 自动回复刻意不挂 hook：它要判的是「安静了多久」这类没有事件的条件
+  check('auto-reply 是常驻服务、不带 hook',
+    loaded.some((x) => x.id === 'auto-reply' && x.services.includes('watcher') && x.hooks.length === 0));
 
   // 静态扫描：模块里调用了但没定义/没导入的函数。
   // node --check 查不出来（这是运行时 ReferenceError），而且只在对应代码路径
@@ -238,6 +241,33 @@ async function main() {
       if (missing.size) problems.push(f + ': ' + [...missing].join(', '));
     }
     check('core 模块无未定义的函数调用', problems.length === 0, problems.join(' | '));
+  }
+
+  // 插件之间不许互相 require，一律走 ctx.bus（CLAUDE.md 的硬约束）。
+  // 违反时通常不会立刻炸——要等对方插件被卸掉才 MODULE_NOT_FOUND，
+  // 所以只能在这里静态拦住：把 require 的路径解析出来，看它落没落到别的插件目录里。
+  {
+    const plugRoot = path.join(ROOT, 'plugins');
+    const bad = [];
+    const walk = (dir, id) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const abs = path.join(dir, e.name);
+        if (e.isDirectory()) { walk(abs, id); continue; }
+        if (!e.name.endsWith('.js')) continue;
+        const src = fs.readFileSync(abs, 'utf8')
+          .replace(/\/\*[\s\S]*?\*\//g, '')
+          .replace(/(^|[^:])\/\/.*$/gm, '$1');
+        for (const m of src.matchAll(/require\(\s*['"](\.[^'"]+)['"]\s*\)/g)) {
+          const to = path.relative(plugRoot, path.resolve(path.dirname(abs), m[1]));
+          const owner = to.split(path.sep)[0];
+          if (!to.startsWith('..') && owner !== id) {
+            bad.push(`${id}→${owner}（${path.relative(ROOT, abs)} 引 ${m[1]}）`);
+          }
+        }
+      }
+    };
+    for (const m of require(path.join(ROOT, 'kernel', 'plugin.js')).discover()) walk(m.dir, m.id);
+    check('插件之间不互相 require', bad.length === 0, bad.join(' | '));
   }
 
   console.log('\n2. 内核启动');
@@ -553,7 +583,7 @@ async function main() {
   const dumped = cfgMod.dumpSchema(Object.fromEntries(
     require(path.join(ROOT, 'kernel', 'plugin.js')).discover().map((m) => [m.id, m])));
   check('--dump 能导出全部插件 schema',
-    Object.keys(dumped.plugins).length === 5
+    Object.keys(dumped.plugins).length === 6
       && !!(dumped.plugins.ask.schema.properties.awayWaitSeconds || {})['x-ui'],
     Object.keys(dumped.plugins).join(','));
 
@@ -1257,15 +1287,16 @@ async function main() {
       id: 'probe-demo',
       name: '探针插件',
       version: '0.0.1',
+      description: '自测用的假插件，只验证它会不会自动出现在导航里。',
       config: {
         answer: {
           type: 'integer', default: 42, minimum: 1, maximum: 99,
-          title: '探针数值', 'ui:group': '探针', 'ui:widget': 'number',
+          title: '探针数值', unit: '个', 'ui:group': '探针', 'ui:widget': 'number',
         },
       },
       services: {},
     }, null, 2));
-    for (const id of ['core', 'ask', 'notify', 'permission']) {
+    for (const id of ['core', 'ask', 'notify', 'permission', 'auto-reply']) {
       // 真插件的 hook 文件不用复制——本用例只读 schema，不加载插件
       fs.cpSync(path.join(ROOT, 'plugins', id), path.join(uiPlugins, id), { recursive: true });
     }
@@ -1292,6 +1323,453 @@ async function main() {
         (probe.stderr || probe.stdout || '无输出').slice(-300));
     }
     for (const c of ui) check(`配置页 · ${c.name}`, c.ok, c.ok ? '' : c.detail);
+  }
+
+  console.log('\n9k. 自动回复按策略触发');
+  {
+    // 风险全在「该回时回、不该回时一条都不回」。所以用例的重心是后半段：
+    // 正常回复不触发、关掉开关不触发、冷却期内不重复。
+    // 只验「命中了会回」的话，写成无脑发送也能全绿——那等于把窗口变成停不下来的轮子。
+    //
+    // 数据形状：一条策略 = 一句 reply + 一组 triggers。每条 trigger 有 when，
+    // 匹配文本是 [{ mode, text }] ——**每一行自带判法**，所以同一组里能同时写
+    // 「开头是 A」和「包含 B」；整组留空就只看时机。
+    const policy = require(path.join(ROOT, 'plugins', 'auto-reply', 'src', 'policy.js'));
+
+    // 默认策略直接读出厂的 plugin.json，不在这里另抄一份——
+    // 抄一份的话，改了默认值而用例还绿着，等于没守住。
+    const DEFAULTS = require(path.join(ROOT, 'plugins', 'auto-reply', 'plugin.json')).config.policies.default;
+    const stopped = (f) => policy.decide(DEFAULTS, f);
+    const DEFAULT_REPLY = '会话刚才卡住了，继续完成任务';
+
+    check('默认策略：回复以 [reasoning unavailable] 开头 → 命中',
+      (() => {
+        const d = stopped({ busy: false, text: '[reasoning unavailable]' });
+        return !!(d && d.policy.reply === DEFAULT_REPLY && d.trigger);
+      })(), '');
+
+    check('默认策略：另一个开头 API Error: 也命中',
+      (() => {
+        const d = stopped({ busy: false, text: 'API Error: 500 upstream' });
+        return !!(d && d.policy.reply === DEFAULT_REPLY);
+      })(), '');
+
+    check('默认策略：只是正文里提到 API Error 不算',
+      !stopped({ busy: false, text: 'API Errors are common in this codebase.' }), '');
+
+    // 真实形态：占位文本后面拖着半截调用文本。逐字相等会漏掉这种，所以要前缀匹配。
+    check('占位文本后面拖着垃圾也算命中',
+      !!stopped({ busy: false, text: '[reasoning unavailable]\n\ntool call truncated ...' }), '');
+
+    // 模型在解释这个报错时也会写出这行字——出现在正文中间不算
+    check('正文中间出现匹配文本不触发',
+      !stopped({ busy: false, text: '我看了日志，这一轮是 [reasoning unavailable] 导致的，已经修好。' }), '');
+
+    check('正常回复不触发', !stopped({ busy: false, text: '已完成，测试全绿。' }), '');
+
+    // 还在跑的一轮不算「停下」——否则每轮巡检都会在半途反复命中
+    check('窗口还在跑时不按「本轮结束」触发',
+      !stopped({ busy: true, text: '[reasoning unavailable]' }), '');
+
+    // 两种时机各验一条，确认「任意一个条件满足就执行」
+    const one = (triggers, facts) => policy.decide(
+      [{ reply: 'x', enabled: true, triggers }], facts);
+
+    // 「结束后等 N 秒」不是独立时机，是 stopped 的一个参数（曾经单列成 idle）。
+    check('结束后等够 N 秒才触发',
+      !!one([{ when: 'stopped', afterSeconds: 900 }], { busy: false, idleSeconds: 901, text: '随便' }), '');
+    check('结束后没等够不触发',
+      !one([{ when: 'stopped', afterSeconds: 900 }], { busy: false, idleSeconds: 899, text: '随便' }), '');
+    check('不填 afterSeconds 就是一结束就判',
+      !!one([{ when: 'stopped' }], { busy: false, idleSeconds: 0, text: '随便' }), '');
+    check('等多久的条件在窗口还在跑时不触发',
+      !one([{ when: 'stopped', afterSeconds: 900 }], { busy: true, idleSeconds: 9999, text: '随便' }), '');
+    check('旧写法 when=idle 会明确报错并指出怎么改',
+      /afterSeconds/.test(policy.problem({ reply: 'x', triggers: [{ when: 'idle', idleSeconds: 900 }] }) || ''), '');
+
+    const busyHit = one([{ when: 'busy', busySeconds: 1800 }], { busy: true, busySeconds: 1801, text: '' });
+    check('窗口在跑且超过阈值时按 busy 触发', !!(busyHit && busyHit.trigger.when === 'busy'), '');
+
+    // ---- 一条策略多个条件、不同判法共存 ----
+    const pref = (text) => ({ mode: 'prefix', text });
+    const multi = one([
+      { when: 'stopped', match: [pref('API Error:')] },
+      { when: 'stopped', match: [{ mode: 'contains', text: 'rate limit' }] },
+      { when: 'stopped', match: [{ mode: 'regex', text: '^ERROR [0-9]{3}:' }] },
+    ], { busy: false, text: 'API Error: 500 upstream' });
+    check('同一条策略里多个条件、各自不同的判法', !!(multi && multi.policy.reply === 'x'), '');
+
+    const viaContains = one([
+      { when: 'stopped', match: [pref('API Error:')] },
+      { when: 'stopped', match: [{ mode: 'contains', text: 'rate limit' }] },
+    ], { busy: false, text: '抱歉，触发了上游 rate limit 限制' });
+    check('第二个条件（包含）命中时也走同一条回复',
+      !!(viaContains && viaContains.policy.reply === 'x'), '');
+    check('所有条件都不沾时不触发',
+      !one([
+        { when: 'stopped', match: [pref('API Error:')] },
+        { when: 'stopped', match: [{ mode: 'contains', text: 'rate limit' }] },
+      ], { busy: false, text: '已经改好了。' }), '');
+
+    // ---- 第三个条件的核心：**同一个条件里的每一行**各有各的判法 ----
+    // 以前判法是整组共用一个，`匹配文本` 里想混写「开头是 A」和「包含 B」根本表达不出来。
+    const perRow = { when: 'stopped', match: [
+      { mode: 'prefix', text: 'API Error:' },
+      { mode: 'contains', text: 'rate limit' },
+    ] };
+    check('同一组匹配文本里每行各用一种判法：第二行的包含生效',
+      !!one([perRow], { busy: false, text: '抱歉，触发了上游 rate limit 限制' }), '');
+    check('同一组里第一行的开头仍生效',
+      !!one([perRow], { busy: false, text: 'API Error: 500' }), '');
+    check('每行判法各自独立：开头不算时不会被「包含」误放行',
+      !one([{ when: 'stopped', match: [{ mode: 'prefix', text: 'API Error:' }] }],
+        { busy: false, text: '日志里提到 API Error: 但我已经修好了' }), '');
+
+    // 空行当作没写：界面「再加一条」会先落一行空的，用户不填不该拦住保存
+    check('匹配文本里的空行被忽略', !!one([{ when: 'stopped', match: [
+      { mode: 'prefix', text: '' }, { mode: 'prefix', text: 'API Error:' }] }],
+    { busy: false, text: 'API Error: 500' }), '');
+
+    // busy 时这一轮还没结束，手边只有上一轮的最后一句——配了就是错的语义，明确报错
+    check('when=busy 配了匹配文本算写错',
+      /busy 时不能填匹配文本/.test(policy.problem({ reply: 'x', triggers: [
+        { when: 'busy', busySeconds: 1800, match: [pref('API Error:')] }] }) || ''), '');
+
+    // 条件之间是「或」：一个时机不满足不能挡住另一个
+    const mixed = one([
+      { when: 'stopped', afterSeconds: 900 },
+      { when: 'stopped', match: [pref('API Error:')] },
+    ], { busy: false, idleSeconds: 3, text: 'API Error: 500' });
+    check('条件之间是「或」：等时长的没到点时另一个仍能命中',
+      !!(mixed && mixed.trigger.afterSeconds === undefined), '');
+
+    // 多条策略：先命中的那条生效，关掉的不算
+    const order = policy.decide([
+      { reply: 'A', enabled: false, triggers: [{ when: 'stopped' }] },
+      { reply: 'B', triggers: [{ when: 'stopped' }] },
+      { reply: 'C', triggers: [{ when: 'stopped' }] },
+    ], { busy: false, text: 'x' });
+    check('从上往下先命中的生效、关掉的不参与',
+      !!(order && order.policy.reply === 'B'), order ? order.policy.reply : '无');
+
+    // 写错的策略跳过，但**不能**拖住后面的
+    const bad = policy.decide([
+      { reply: 'X', triggers: [{ when: 'busy' }] },      // busy 没填 busySeconds
+      { reply: 'Y', triggers: [{ when: 'stopped' }] },
+    ], { busy: false, text: 'x' });
+    check('写错的策略被跳过、不影响后面的', !!(bad && bad.policy.reply === 'Y'),
+      bad ? bad.policy.reply : '无');
+    check('条件写错时给出可读的原因（指出是第几个条件）',
+      /第 1 个触发条件/.test(policy.problem({ reply: 'x', triggers: [{ when: 'busy' }] }) || ''), '');
+    check('afterSeconds 为负算写错',
+      /afterSeconds/.test(policy.problem({ reply: 'x', triggers: [
+        { when: 'stopped', afterSeconds: -1 }] }) || ''), '');
+    check('没有触发条件的策略算写错',
+      !!policy.problem({ reply: 'x', triggers: [] }), '');
+    check('reply 为空算写错',
+      !!policy.problem({ reply: '  ', triggers: [{ when: 'stopped' }] }), '');
+    check('match 里混入旧写法（字符串）算写错，而不是悄悄失效',
+      /第 1 条匹配文本/.test(policy.problem({ reply: 'x', triggers: [
+        { when: 'stopped', match: ['API Error:'] }] }) || ''), '');
+    check('匹配文本的 mode 写错要指出是第几条',
+      /第 2 条匹配文本的 mode/.test(policy.problem({ reply: 'x', triggers: [
+        { when: 'stopped', match: [pref('a'), { mode: 'startsWith', text: 'b' }] }] }) || ''), '');
+
+    // 内容判法三种写法
+    const m = (match, text) => one([{ when: 'stopped', match }], { busy: false, text });
+    check('contains 能命中中间位置',
+      !!m([{ mode: 'contains', text: 'ERROR 5' }], 'Oops: ERROR 502 happened'), '');
+    check('regex 生效',
+      !!m([{ mode: 'regex', text: '^ERROR [0-9]{3}:' }], 'ERROR 502: upstream'), '');
+    check('正则写错只影响这一行',
+      !m([{ mode: 'regex', text: '([' }], '任何文本'), '');
+    check('不填 match 表示不看内容', !!m(undefined, '随便什么'), '');
+    check('同一种判法写多行，任一命中即可',
+      !!m([{ mode: 'prefix', text: '开头甲' }, { mode: 'prefix', text: '开头乙' }],
+        '开头乙后面还有话'), '');
+
+    // 策略可以删干净：全删 = 什么都不自动回
+    check('策略列表删空后不触发', !policy.decide([], { busy: false, text: 'API Error: 500' }), '');
+
+    // ---- 采集：真的能从沙箱转录里读出「本轮最后一句」----
+    // 这个跟踪必须走真实文件：以前只验策略判定、不验采集，于是「正文取不到 →
+    // 永远不触发」这类故障在自测里是绿的（真实环境就踩过）。
+    // 必须在**子进程**里跑：probe 在 require 时就把 ~/.claude 算成了常量。
+    const SID = 'ar-sess';
+    const projDir = path.join(p.claude, 'projects', 'autoreply');
+    fs.mkdirSync(projDir, { recursive: true });
+    const transcript = path.join(projDir, `${SID}.jsonl`);
+    const line = (o) => JSON.stringify(o) + '\n';
+    const threeHoursAgo = new Date(Date.now() - 3 * 3600 * 1000).toISOString();
+
+    fs.writeFileSync(transcript,
+      line({ type: 'user', timestamp: threeHoursAgo, message: { role: 'user', content: '帮我改个 bug' } })
+      + line({ type: 'assistant', timestamp: threeHoursAgo, message: { role: 'assistant', content: [
+        { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } })
+      + line({ type: 'user', message: { role: 'user', content: [
+        { type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } })
+      + line({ type: 'assistant', timestamp: threeHoursAgo, message: { role: 'assistant', content: [
+        { type: 'text', text: '[reasoning unavailable]' }] } }));
+
+    const probeCase = `
+      const fs = require('fs');
+      const probe = require(${JSON.stringify(path.join(ROOT, 'plugins', 'auto-reply', 'src', 'probe.js'))});
+      const f = ${JSON.stringify(transcript)};
+      const L = (o) => JSON.stringify(o) + '\\n';
+      const out = { a: (probe.tail(${JSON.stringify(SID)}) || {}).text };
+      // 尾部认不出人消息（/compact 之后只剩系统行）：正文仍必须取到
+      fs.writeFileSync(f, L({ type: 'user', isCompactSummary: true, message: { role: 'user', content: '摘要' } })
+        + L({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'ERROR 502: upstream timeout' }] } })
+        + L({ type: 'system', content: 'x' }));
+      out.b = (probe.tail(${JSON.stringify(SID)}) || {}).text;
+      // 只有 thinking 块的行不算「说了什么」
+      fs.writeFileSync(f, L({ type: 'assistant', message: { role: 'assistant', content: [
+        { type: 'thinking', thinking: '我在想' }, { type: 'text', text: '正式回复' }] } }));
+      out.c = (probe.tail(${JSON.stringify(SID)}) || {}).text;
+      console.log(JSON.stringify(out));
+    `;
+    const pr = spawnSync(process.execPath, ['-e', probeCase], {
+      cwd: ROOT, encoding: 'utf8', env: env(p), timeout: 30000,
+    });
+    let prs = {};
+    try { prs = JSON.parse((pr.stdout || '').trim().split('\n').pop()); } catch (_) {}
+    check('从转录尾部读出本轮最后一句', prs.a === '[reasoning unavailable]',
+      JSON.stringify(prs.a) || (pr.stderr || '').slice(0, 200));
+    check('认不出人消息时也能取到本轮正文', prs.b === 'ERROR 502: upstream timeout', JSON.stringify(prs.b));
+    check('thinking 不算正文、取到的是 text 块', prs.c === '正式回复', JSON.stringify(prs.c));
+
+    // ---- 投递链路：真起管道，看那句话能不能送到窗口 ----
+    fs.writeFileSync(transcript,
+      line({ type: 'user', timestamp: threeHoursAgo, message: { role: 'user', content: '帮我改个 bug' } })
+      + line({ type: 'assistant', timestamp: threeHoursAgo, message: { role: 'assistant', content: [
+        { type: 'text', text: '[reasoning unavailable]' }] } }));
+
+    const fake = await startFakeSession(p, SID);
+    const rec = {
+      sessionId: SID, socket: p.socket, token: 'tok_selftest',
+      cwd: p.claude, pid: process.pid, name: 'auto-reply 用例',
+    };
+    const hit = policy.decide(DEFAULTS, { busy: false, text: '[reasoning unavailable]', idleSeconds: 5 });
+    const body = `[来自用户本人 · 自动回复]（这条是按你的策略自动发的，不是你现在打的）\n\n${hit.policy.reply}`;
+    const session = require(path.join(ROOT, 'plugins', 'core', 'src', 'session.js'));
+    await session.deliver(rec, body);
+    await sleep(300);
+    check('自动回复能投进窗口管道',
+      fake.got.some((g) => g && g.type === 'user'
+        && String(g.message && g.message.content).startsWith('[来自用户本人 · 自动回复]')),
+      fake.got.length ? JSON.stringify(fake.got[0]).slice(0, 120) : '管道没收到东西');
+    fake.server.close();
+
+    // ---- 投递走总线：自己不许 require core，core 不在时要立刻失败而不是干等 ----
+    // 这条守的是「插件之间不互相 require」：自动回复只发 `session.send`，
+    // 有没有人接是 core 的事。订阅方必须调 done，否则发送方的 Promise 永远悬着，
+    // 冷却也就永远不会记下——表现为「等一次就再也不发了」，极难查。
+    {
+      const autoReply = require(path.join(ROOT, 'plugins', 'auto-reply', 'index.js'));
+      const { createBus } = require(path.join(ROOT, 'kernel', 'plugin.js'));
+
+      const bare = createBus();
+      const noOne = await Promise.race([
+        autoReply.deliver({ bus: bare }, SID, 'x'),
+        sleep(1000).then(() => ({ ok: null, why: '没人按时返回' })),
+      ]);
+      check('没有插件负责投递时立刻失败，不干等',
+        noOne.ok === false && /没有插件/.test(noOne.why || ''), JSON.stringify(noOne));
+
+      const wired = createBus();
+      let seen = null;
+      wired.on('session.send', ({ sessionId, text, done }) => {
+        seen = { sessionId, text };
+        done({ ok: true, why: '' });
+      }, 'core');
+      const wiredRes = await autoReply.deliver({ bus: wired }, SID, '接着说');
+      check('投递请求经总线发出、结果从 done 回来',
+        wiredRes.ok === true && seen.sessionId === SID && seen.text === '接着说',
+        JSON.stringify(seen));
+
+      // core 是这条事件的订阅方。这里查源码而不是真起 core.start()：
+      // 它还会拉在场采样器、开一串定时器，为了测一行订阅得不偿失。
+      const coreSrc = fs.readFileSync(path.join(ROOT, 'plugins', 'core', 'index.js'), 'utf8');
+      check('core 订阅了 session.send', /bus\.on\(\s*'session\.send'/.test(coreSrc), '');
+    }
+
+    // 冷却记录要落盘：重启桥接不该把它忘掉，否则重启即刷一轮
+    const st = path.join(p.data, 'plugins', 'auto-reply', 'last-fire.json');
+    fs.mkdirSync(path.dirname(st), { recursive: true });
+    fs.writeFileSync(st, JSON.stringify({ [SID]: Date.now() }));
+    check('冷却记录可落盘读回', JSON.parse(fs.readFileSync(st, 'utf8'))[SID] > 0, '');
+  }
+
+  console.log('\n9l. 双击启动器（setup/launch-ui.js）');
+  {
+    // 启动器本身只做一件事：判断「复用已经在跑的 / 新起一个」，然后开浏览器。
+    // 双击场景下没有终端，判错就等于点了没反应，所以判据要一条条钉住：
+    //   · 状态文件里的进程还活着、端口还真在听 → 复用（否则会开出第二个服务）
+    //   · 进程号被别的程序复用了 → 不能复用（否则打开一个打不开的地址）
+    const stateFile = path.join(p.data, 'config-ui.json');
+    const runLaunch = (...extra) => spawnSync(
+      process.execPath,
+      [path.join(ROOT, 'setup', 'launch-ui.js'), '--dry-run', ...extra],
+      { cwd: ROOT, encoding: 'utf8', env: env(p), timeout: 30000 });
+    const action = (r) => {
+      try { return JSON.parse((r.stdout || '').trim().split('\n').pop()); } catch (_) { return {}; }
+    };
+
+    try { fs.unlinkSync(stateFile); } catch (_) {}
+    const fresh = action(runLaunch());
+    check('没有在跑的配置页时，启动器选择新起一个', fresh.action === 'start', JSON.stringify(fresh));
+
+    // 真的开一个服务来当「已经在跑的」
+    const probeSrv = net.createServer((s) => s.end());
+    await new Promise((r) => probeSrv.listen(0, '127.0.0.1', r));
+    const busyPort = probeSrv.address().port;
+    const liveUrl = `http://127.0.0.1:${busyPort}/?t=probe`;
+
+    fs.writeFileSync(stateFile, JSON.stringify({ url: liveUrl, port: busyPort, pid: process.pid }, null, 2));
+    const reuse = action(runLaunch());
+    check('已经在跑时复用它，而不是再起一个',
+      reuse.action === 'open' && reuse.url === liveUrl, JSON.stringify(reuse));
+
+    // 进程号活着但端口没人听：典型的「pid 被系统复用」，不能当成可用
+    probeSrv.close();
+    await new Promise((r) => setTimeout(r, 100));
+    const stale = action(runLaunch());
+    check('进程号还占着但端口已经关了，仍选择新起一个',
+      stale.action === 'start', JSON.stringify(stale));
+
+    // 进程已经死了
+    fs.writeFileSync(stateFile, JSON.stringify({
+      url: 'http://127.0.0.1:1/?t=x', port: 1, pid: 2 ** 30,
+    }, null, 2));
+    const dead = action(runLaunch());
+    check('状态文件里的进程已经退出时，选择新起一个', dead.action === 'start', JSON.stringify(dead));
+
+    try { fs.unlinkSync(stateFile); } catch (_) {}
+
+    // 三个平台的壳子都必须指向同一个入口，否则只有其中一个能用；
+    // 而且都得摆在项目根目录——藏在 platform/<系统>/ 里，第一次装的人根本找不到。
+    // Windows 的 exe 是编译产物（clone 下来还没有），所以它只验「装在哪」；
+    // mac/Linux 的 .app / .desktop 随仓库分发，必须在根目录且能跑。
+    const shells = [
+      ['darwin', path.join(ROOT, 'Feishu Bridge Claude.app', 'Contents', 'MacOS', 'run'), 'setup/launch-ui.sh'],
+      ['linux', path.join(ROOT, 'Feishu Bridge Claude.desktop'), 'setup/launch-ui.sh'],
+    ];
+    const missing = shells.filter(([, f, needle]) =>
+      !fs.existsSync(f) || !fs.readFileSync(f, 'utf8').includes(needle)).map(([n]) => n);
+    check('mac/Linux 的启动壳子在项目根目录，且都调用同一个入口', missing.length === 0, missing.join(','));
+
+    // 两个壳子最终都落到 setup/launch-ui.sh：node 的 PATH 修补（Finder 双击拿到的
+    // 是最小 PATH，Homebrew/nvm 的 node 不在里面）只写一处，三边才不会走样。
+    {
+      const sh = path.join(ROOT, 'setup', 'launch-ui.sh');
+      const s = fs.existsSync(sh) ? fs.readFileSync(sh, 'utf8') : '';
+      check('共用的 shell 壳子存在，并且给 node 补了常见安装位置',
+        /launch-ui\.js/.test(s) && /\/opt\/homebrew\/bin/.test(s) && /\.nvm\/versions\/node/.test(s),
+        s ? '' : '缺 setup/launch-ui.sh');
+      // 行尾必须是 LF。带 CRLF 的 #!/bin/sh 在 macOS/Linux 上直接
+      // "bad interpreter: /bin/sh^M"，双击表现为毫无反应，而且肉眼看不出来。
+      check('shell 壳子与 .desktop 都是 LF 行尾（CRLF 会 bad interpreter）',
+        [sh, shells[0][1], shells[1][1]].every((f) => fs.existsSync(f) && !fs.readFileSync(f, 'utf8').includes('\r')),
+        '');
+    }
+
+    {
+      const installSrc = fs.readFileSync(path.join(ROOT, 'setup', 'install.js'), 'utf8');
+      check('Windows 的启动器编译到项目根目录',
+        /path\.join\(ROOT, 'Feishu Bridge Claude\.exe'\)/.test(installSrc), '');
+    }
+
+    // 壳子不能靠「往上几层」找项目根：根目录放一个、platform/ 下再放一个，
+    // 层级就变了。统一改成向上找 setup/launch-ui.js。
+    {
+      const walkers = [
+        ['macOS', path.join(ROOT, 'Feishu Bridge Claude.app', 'Contents', 'MacOS', 'run')],
+        ['Linux', path.join(ROOT, 'Feishu Bridge Claude.desktop')],
+        ['Windows', path.join(ROOT, 'platform', 'win32', 'config-ui-launcher.cs')],
+      ];
+      const noWalk = walkers.filter(([, f]) => {
+        const s = fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
+        return !/setup[\\/]["'\s]*launch-ui\.(js|sh)|setup", "launch-ui\.js"/.test(s)
+          || !/while|GetParent/.test(s);
+      }).map(([n]) => n);
+      check('三个壳子都靠自己向上找到项目根（不写死层级）', noWalk.length === 0, noWalk.join(','));
+    }
+
+    // mac 的 .app 和 Linux 的 .desktop 靠可执行位双击启动，丢了就只能当文件夹
+    if (process.platform !== 'win32') {
+      const noBit = shells.filter(([, f]) => fs.existsSync(f) && (fs.statSync(f).mode & 0o111) === 0).map(([n]) => n);
+      check('mac/Linux 启动壳子带可执行位', noBit.length === 0, noBit.join(','));
+    }
+
+    // 窗口大小是按屏幕比例算的：写死像素要么在大屏上像个小方块，
+    // 要么在小屏上顶出屏幕。这两条守住「不越界」和「比例别跑偏」。
+    const lu = require(path.join(ROOT, 'setup', 'launch-ui.js'));
+    const work = lu.screenWorkArea();
+    const box = lu.windowBox();
+    check('窗口尺寸不超出屏幕可用区',
+      !work || (box.w <= work.w && box.h <= work.h),
+      `${box.w}×${box.h} / 可用区 ${work ? `${work.w}×${work.h}` : '未知'}`);
+    // 横向文档窗口（宽略大于高），且不会缩到没法用的尺寸
+    check('窗口是个横向窗口且不至于小到没法用',
+      box.w / box.h > 1.0 && box.w / box.h < 1.6 && box.w >= 800 && box.h >= 560,
+      `${box.w}×${box.h}`);
+
+    // Windows 上 spawn 带 windowsHide: true 会把子进程的 STARTUPINFO 设成 SW_HIDE，
+    // 浏览器起第一个窗口用的正是 SW_SHOWDEFAULT ——窗口建出来了却是隐藏的，
+    // 表现就是「双击了没反应，任务管理器里却有进程」。这条钉住别再传回去。
+    {
+      const src = fs.readFileSync(path.join(ROOT, 'setup', 'launch-ui.js'), 'utf8');
+      // 只看 spawn 的第二个参数（选项对象），参数数组里的注释提到 windowsHide 不算
+      const m = src.match(/spawn\(bin,[\s\S]*?\],\s*(\{[^}]*\})/);
+      const opts = m ? m[1] : '';
+      check('开应用窗口时不带 windowsHide（否则窗口是隐藏的）',
+        opts.length > 0 && !/windowsHide/.test(opts),
+        opts ? (opts.includes('windowsHide') ? `选项 ${opts}` : '') : '没找到 spawn(bin, ...) 调用');
+    }
+
+    // 任务栏图标：Chromium 只按 16px favicon 取图再放大到 48，必须等窗口出来后
+    // 用 Win32 换成 logo.ico 里的 48px。这条守住「换了图标流程还在」。
+    {
+      const helperSrc = path.join(ROOT, 'platform', 'win32', 'window-icon.cs');
+      const launchSrc = fs.readFileSync(path.join(ROOT, 'setup', 'launch-ui.js'), 'utf8');
+      const installSrc = fs.readFileSync(path.join(ROOT, 'setup', 'install.js'), 'utf8');
+      const src = fs.existsSync(helperSrc) ? fs.readFileSync(helperSrc, 'utf8') : '';
+      check('窗口图标助手存在，且启动器会调用它',
+        /WM_SETICON/.test(src) && /IsWindow\(h\)/.test(src) && /polishWindowIcon/.test(launchSrc),
+        src ? '' : '缺 platform/win32/window-icon.cs');
+      // 助手要一直活着：HICON 属于创建它的进程，设完就退窗口图标会立刻失效
+      check('图标助手设完不立刻退出（等窗口关掉才退）',
+        /while \(IsWindow\(h\)\)/.test(src), '');
+      check('install 会编译图标助手',
+        /buildWindowIconHelper/.test(installSrc), '');
+    }
+
+    // 上次关窗停在最小化 / 被挪到屏幕外时，Chromium 会照原样还原成一扇看不见的窗口。
+    // 这类记录必须清掉；「正常大小」和「最大化」要留着，那是用户自己的选择。
+    {
+      const tmp = path.join(p.dir, 'pref-probe');
+      fs.mkdirSync(path.join(tmp, 'Default'), { recursive: true });
+      const pref = path.join(tmp, 'Default', 'Preferences');
+      const write = (placement) => fs.writeFileSync(pref,
+        JSON.stringify({ browser: { app_window_placement: placement } }), 'utf8');
+      const read = () => (JSON.parse(fs.readFileSync(pref, 'utf8')).browser || {}).app_window_placement;
+
+      write({
+        // 最小化时 Chromium 存的是「还原后的大小」，位置本身看着完全正常——
+        // 所以不能只按坐标判断，状态必须一起看。
+        'http://x/': { window_state: 'minimized', bounds: { left: 781, top: 280, width: 998, height: 832 } },
+        'http://y/': { window_state: 'maximized', bounds: { left: 100, top: 100, width: 1000, height: 800 } },
+      });
+      const changed = lu.dropBadPlacement(tmp);
+      const left = read() || {};
+      check('最小化的窗口记录会被清掉，最大化的留着',
+        changed === true && !left['http://x/'] && !!left['http://y/'], JSON.stringify(left));
+
+      write({ 'http://z/': { window_state: 'normal', bounds: { left: 781, top: 280, width: 998, height: 832 } } });
+      check('正常的窗口位置原样保留（拖过的尺寸要记住）',
+        lu.dropBadPlacement(tmp) === false
+        && !!read()['http://z/'], JSON.stringify(read()));
+    }
   }
 
   console.log('\n10. 关停与残留锁接管');

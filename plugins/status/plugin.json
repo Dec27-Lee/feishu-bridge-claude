@@ -11,7 +11,7 @@
       "default": 2,
       "minimum": 2,
       "maximum": 60,
-      "title": "刷新间隔（秒）",
+      "title": "刷新间隔", "unit": "秒",
       "description": "窗口在跑时每多少秒原地刷新一次。调大可以省接口调用；调小看着更实时。",
       "ui:group": "状态卡",
       "ui:widget": "number"
@@ -95,7 +95,7 @@
       "default": 1200,
       "minimum": 100,
       "maximum": 6000,
-      "title": "「你说」最多显示多少字",
+      "title": "「你说」最多显示多少字", "unit": "字",
       "description": "超过这个长度折进可展开面板，并注明原文总字数。飞书单张卡片上限 30KB，别设太大。",
       "ui:group": "显示长度",
       "ui:widget": "number"
@@ -105,7 +105,7 @@
       "default": 140,
       "minimum": 40,
       "maximum": 400,
-      "title": "单行摘要最多多少字",
+      "title": "单行摘要最多多少字", "unit": "字",
       "description": "「它说」和「你说」的短形态各自压成一行时的截断长度。",
       "ui:group": "显示长度",
       "ui:widget": "number"
@@ -115,7 +115,7 @@
       "default": 3,
       "minimum": 1,
       "maximum": 8,
-      "title": "子任务最多列几条",
+      "title": "子任务最多列几条", "unit": "条",
       "description": "同时在跑的子代理/后台命令超过这个数只列前几个。",
       "ui:group": "显示长度",
       "ui:widget": "number"

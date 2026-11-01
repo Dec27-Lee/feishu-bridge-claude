@@ -16,10 +16,17 @@
 // 等于能改这台机器怎么跑。
 
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { spawn } = require('child_process');
 
 const server = require('./config-ui/server');
 const lib = require('../kernel/lib');
+
+// 这个进程现在提供的地址。双击启动器（setup/launch-ui.js）靠它判断
+// 「已经在跑的那一个」在哪，而不是凭空再起一个孤儿进程。
+// 里面带令牌，只写在本机数据目录里，权限跟着 data/ 走。
+const STATE_FILE = path.join(lib.DATA_DIR, 'config-ui.json');
 
 const ARGS = process.argv.slice(2);
 const has = (f) => ARGS.includes(f);
@@ -49,8 +56,26 @@ let lastActive = Date.now();
 const token = crypto.randomBytes(16).toString('hex');
 const srv = server.createServer({ token, onActivity: () => { lastActive = Date.now(); } });
 
+function writeState(url, port) {
+  try {
+    fs.mkdirSync(lib.DATA_DIR, { recursive: true });
+    fs.writeFileSync(STATE_FILE, JSON.stringify({
+      url, port, pid: process.pid, startedAt: Date.now(),
+    }), 'utf8');
+  } catch (_) {}
+}
+
+// 只删自己写的：可能是另一个更新的实例覆盖了它，那就不该由我们来清
+function clearState() {
+  try {
+    const cur = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    if (cur && cur.pid === process.pid) fs.unlinkSync(STATE_FILE);
+  } catch (_) {}
+}
+
 function announce(port) {
   const url = `http://127.0.0.1:${port}/?t=${token}`;
+  writeState(url, port);
   const lines = [
     '配置页已启动',
     `  地址：${url}`,
@@ -96,3 +121,6 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     setTimeout(() => process.exit(0), 2000).unref();
   });
 }
+
+srv.on('close', clearState);
+process.on('exit', clearState);

@@ -8,6 +8,7 @@
 const lib = require('../../kernel/lib');
 const presence = require('../../kernel/presence');
 const { runCleanup } = require('../../kernel/daemon');
+const session = require('./src/session');
 const { handleEvent } = require('./src/route');
 const { handleCardAction } = require('./src/cardact');
 const { pollQuestions } = require('./src/qcards');
@@ -56,6 +57,21 @@ function start(ctx) {
   every(() => {
     try { pollQuestions(); } catch (e) { lib.log('error', `扫描提问失败: ${e.message}`); }
   }, 2000);
+
+  // 别的插件要往某个窗口送一句话时走这条总线事件，而不是 require 本插件。
+  // 投递是异步的、总线是同步派发，所以结果通过载荷里的 done 回调带回去。
+  // 任何分支都必须调一次 done，否则发送方会一直等下去（冷却也就永远不会生效）。
+  ctx.bus.on('session.send', ({ sessionId, text, done }) => {
+    const finish = (r) => { if (typeof done === 'function') done(r); };
+    let rec;
+    try {
+      rec = session.refreshSession(sessionId) || session.autoRegister(sessionId);
+    } catch (e) {
+      return finish({ ok: false, why: `找不到会话：${e.message}` });
+    }
+    if (!rec || !rec.socket || !rec.token) return finish({ ok: false, why: '会话未注册' });
+    return session.deliver(rec, text).then(finish, (e) => finish({ ok: false, why: e.message }));
+  }, ctx.id);
 }
 
 function stop() {

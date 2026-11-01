@@ -90,6 +90,18 @@ srv.listen(0, '127.0.0.1', async () => {
   check('后端给出页面清单', pageIds.length >= 2 && pageIds.includes('general') && pageIds.includes('feishu'),
     pageIds.join(','));
 
+  // 2b'. 页标题右边只有一个「?」，说明收在气泡里（标题行只留页名，长句不再挤在后面）。
+  // 气泡里的内容就是这一页 / 这个插件的 description——为空的页面会剩一颗点了没反应的问号，
+  // 所以每页都必须有。新加插件时漏写 description 会在这里红。
+  {
+    const noDesc = ((st.schema || {}).pages || [])
+      .filter((p) => !String(p.description || '').trim()).map((p) => p.id);
+    for (const [id, p] of Object.entries((st.schema || {}).plugins || {})) {
+      if (!String((p || {}).description || '').trim()) noDesc.push(id);
+    }
+    check('每个页面都有说明（标题右边的问号不为空）', noDesc.length === 0, noDesc.join(','));
+  }
+
   // 2c. 每个顶层字段都归属某一页。新增配置项忘了写 ui:page 时，它会掉进第一页
   // ——界面上不丢，但放进哪一页是猜的。这里要求显式写清楚。
   {
@@ -113,6 +125,36 @@ srv.listen(0, '127.0.0.1', async () => {
     const ownLeft = Object.entries(coreProps).filter(([, s]) => !((s['x-ui'] || {}).page));
     check('核心路由不再留空页', ownLeft.length === 0, ownLeft.map(([k]) => k).join(','));
   }
+
+  // 2e. 数值项必须声明单位。界面上要把「（单位）」补进标题、在输入框右边也跟一个；
+  // 漏一个就会冒出「最多显示多少字」这种没有量纲的数字框，而且没人会注意到。
+  {
+    const scopes = [['top', st.schema.top.properties]];
+    for (const [id, p] of Object.entries((st.schema && st.schema.plugins) || {})) {
+      scopes.push([id, ((p.schema || {}).properties) || {}]);
+    }
+    const noUnit = [];
+    for (const [scope, props] of scopes) {
+      for (const [k, s] of Object.entries(props)) {
+        if (s.type !== 'number' && s.type !== 'integer') continue;
+        if (!((s['x-ui'] || {}).unit)) noUnit.push(`${scope}.${k}`);
+      }
+    }
+    check('每个数值项都写了单位', noUnit.length === 0, noUnit.join(','));
+  }
+
+  // 2f. 图标：品牌标志、标签页、独立窗口的任务栏图标都取这一张。
+  // 拿不到时浏览器会画一个空白方块，界面上很难注意到是「坏了」。
+  r = await req(port, 'GET', '/icon.png');
+  check('图标可以访问（不需要令牌）', r.status === 200, `HTTP ${r.status}`);
+  r = await req(port, 'GET', '/favicon.ico');
+  check('浏览器要 /favicon.ico 时也给图', r.status === 200, `HTTP ${r.status}`);
+  // 页面开着时靠它保活，否则「15 分钟没人操作」会把窗口留在一个已经退出的服务上
+  r = await req(port, 'GET', '/ping');
+  check('页面保活的 /ping 可用', r.status === 204, `HTTP ${r.status}`);
+  check('页面引用的是本地图标，不拉外链',
+    /rel="icon"[^>]*href="\/favicon\.ico"/.test(
+      fs.readFileSync(require('path').join(__dirname, '..', 'config-ui', 'page.html'), 'utf8')), '');
 
   // 3. 跨站写保护
   r = await req(port, 'POST', '/api/preview',
@@ -223,6 +265,83 @@ srv.listen(0, '127.0.0.1', async () => {
   check('页面没有写死插件 id',
     !/['"`](core|ask|notify|permission)['"`]/.test(page),
     (page.match(/['"`](core|ask|notify|permission)['"`]/) || [''])[0]);
+  // 页标题右边的说明是一颗问号气泡，说明本身挂在 data-tip 上，不再一行灰字铺在标题后面。
+  // 有人把它改回 textContent 的话，标题行又会被一段长句切成两截，所以在这里钉住。
+  check('页标题的说明收在问号气泡里',
+    /class="[^"]*topq[^"]*"\s+id="subtitle"|id="subtitle"[^>]*class="[^"]*topq/.test(page)
+    && !page.includes('subtitleEl.textContent'),
+    (page.match(/<span[^>]*id="subtitle"[^>]*>/) || [''])[0].slice(0, 80));
+
+  // 9b. 结构化编辑器：数组型配置能不能从 schema 推出「一条一张卡」。
+  //
+  // 页面里没有 DOM，探针跑不了浏览器；所以这里守的是**可推导性**——
+  // 只要 schema 里声明了 ui:widget=cards + ui:fields，页面就必须走卡片编辑器，
+  // 字段清单必须能逐项对上 ui:fields，值必须是数组。业务词（策略/触发条件）
+  // 一律不许出现在页面源码里，否则「加一个新的数组型配置」就得改页面。
+  const schemaOf = (id) => (((st.schema || {}).plugins || {})[id] || {}).schema || {};
+  const cardFields = Object.entries(schemaOf('auto-reply').properties || {})
+    .filter(([, s]) => (s['x-ui'] || {}).widget === 'cards');
+  check('数组型配置声明了结构化编辑器',
+    cardFields.length === 1 && Object.keys(cardFields[0][1]['x-ui'].fields || {}).length > 0,
+    cardFields.map(([k]) => k).join(','));
+  {
+    const [, spec] = cardFields[0] || ['', {}];
+    const ui = spec['x-ui'] || {};
+    const defaults = Array.isArray(spec.default) ? spec.default : [];
+    const fields = Object.keys(ui.fields || {});
+    // 默认值里出现的每一项，都要有地方能改：要么在编辑弹窗里，
+    // 要么是卡片自己管的字段（标题取哪个、开关绑哪个）——不用进弹窗。
+    const outside = new Set([ui.itemEnabled, ui.itemTitle].filter(Boolean));
+    const undeclared = new Set();
+    for (const item of defaults) {
+      for (const k of Object.keys(item)) {
+        if (!fields.includes(k) && !outside.has(k)) undeclared.add(k);
+      }
+    }
+    check('默认值的每一项都能在卡片或编辑器里改',
+      undeclared.size === 0, [...undeclared].join(','));
+    // 摘要用到的字段也得存在，否则卡片上一片空白。带 from 的取子字段声明。
+    const sumMissing = (ui.itemSummary || []).map((s) => {
+      if (!s.from) return fields.includes(s.field) ? null : s.field;
+      const sub = ((ui.fields || {})[s.from] || {}).item || {};
+      return Object.prototype.hasOwnProperty.call(sub, s.field) ? null : `${s.from}.${s.field}`;
+    }).filter(Boolean);
+    check('卡片摘要引用的字段都在字段清单里',
+      sumMissing.length === 0, sumMissing.join(','));
+    // 卡片标题必须指向一个真能编辑的字段，否则卡片上只剩编号
+    check('卡片标题取的是字段清单里的字段',
+      typeof ui.itemTitle === 'string' && fields.includes(ui.itemTitle), String(ui.itemTitle));
+    check('新增一条时有骨架可填',
+      !!ui.itemAdd && typeof ui.itemAdd === 'object', JSON.stringify(ui.itemAdd || {}).slice(0, 80));
+    // 开关不在编辑弹窗里，所以新建的一条必须自带启用状态——
+    // 否则新条目是不可见的「undefined」，卡片上的开关会画成开着。
+    check('新增的一条自带启用状态',
+      !ui.itemEnabled || Object.prototype.hasOwnProperty.call(ui.itemAdd || {}, ui.itemEnabled),
+      JSON.stringify(ui.itemAdd || {}).slice(0, 80));
+    // showIf 指到的字段必须真的在同一层。指错时那块要么永远不出现、要么永远出现，
+    // 界面上没有任何报错——只能在这里拦。
+    const badShow = [];
+    const walkIf = (flds, where) => {
+      for (const [k, s] of Object.entries(flds || {})) {
+        if (s.showIf && !Object.prototype.hasOwnProperty.call(flds, s.showIf.field)) {
+          badShow.push(`${where}.${k}→${s.showIf.field}`);
+        }
+        if (s.item) walkIf(s.item, `${where}.${k}.item`);
+      }
+    };
+    walkIf(ui.fields, 'fields');
+    check('showIf 指到的字段都在同一层', badShow.length === 0, badShow.join(','));
+  }
+  // 只查「能被渲染出来的东西」：注释里解释这套机制时提到业务词是正常的。
+  const pageCode = page
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/(^|[^:])\/\/.*$/gm, '$1');
+  check('页面里没有写死策略相关的业务词',
+    !/策略|触发条件|policies/.test(pageCode),
+    (pageCode.match(/策略|触发条件|policies/) || [''])[0]);
+  check('结构化编辑器由 schema 驱动',
+    /ui\.fields/.test(page) && /widget === 'cards'/.test(page), '');
 
   srv.close(() => {
     console.log(JSON.stringify(out));

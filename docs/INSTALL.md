@@ -163,7 +163,7 @@ node setup/install.js --cc-switch              # 逐个补
 > cc-switch 界面里逐个编辑服务商的 JSON 配置，把 `setup/hooks-config.js` 里
 > `HOOKS` 对象的内容合并进去。**必须提醒用户：改的时候 cc-switch 不能正在切换服务商。**
 
-## 步骤 6 · 在场采样器（可选）
+## 步骤 6 · 编译件：在场采样器 + 配置页入口
 
 ```bash
 node setup/install.js --build
@@ -173,6 +173,19 @@ node setup/install.js --build
 | --- | --- |
 | Windows | 用自带的 `csc.exe`（.NET Framework）把 `presence.cs` 编译成 `presence.exe` |
 | macOS / Linux | 不用编译，`presence.sh` 是随仓库分发的 shell 脚本；这一步只做检查 |
+
+同一条命令还会在**项目根目录**放好双击入口：Windows 编译出 `Feishu Bridge Claude.exe`；
+macOS / Linux 检查 `Feishu Bridge Claude.app` / `Feishu Bridge Claude.desktop` 在不在，并给
+`Contents/MacOS/run`、`Feishu Bridge Claude.desktop`、`setup/launch-ui.sh` 补上可执行位
+（Linux 还会 `gio set … metadata::trusted true`，免得 GNOME 拦成「不受信任的启动器」）。
+装完直接告诉用户：「以后想改配置，双击项目目录里的『Feishu Bridge Claude』就行」——
+不要让他去 `platform/win32/` 里面翻。
+
+> Windows 的 exe 是编译产物，不在仓库里，所以**这一步不能跳**——跳过就没有双击入口，
+> 只能 `node setup/launch-ui.js`（能用，但要开终端）。采样器本身跳过了没关系，见下。
+>
+> mac/Linux 同理：仓库里带不了执行位（在 Windows 上提交时丢），没跑过这一步就双击，
+> macOS 会报「无法打开，因为无法执行」，GNOME 会说「不受信任」。
 
 **不装也能用**：没有采样器时 `kernel/wait.js` 会自动退化成
 「一律推卡片、等 30 分钟」，只是手机上多收几张卡。

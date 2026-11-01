@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Feishu Bridge Claude 配置</title>
+<!-- 图标由服务端按字节吐出来（见 server.js 的 /icon.png）。标签页、任务栏、
+     以及 --app 独立窗口的图标都取这一份，所以只维护一张图。
+     /app.json 是站点清单：独立窗口的任务栏图标走它拿 512 的那张，
+     比 favicon 那条路（Chromium 只按 16px 取图再放大）清晰得多。 -->
+<link rel="manifest" href="/app.json">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48 64x64">
+<link rel="apple-touch-icon" href="/icon-180.png">
 <style>
   /* 单文件、无外链、无构建：这个页面的使用者是 AI 装出来的本机工具，
      引 CDN 只会在离线/内网环境里把页面变成一个空白页。 */
@@ -72,18 +79,20 @@
   .shell { display: flex; height: 100vh; overflow: hidden; }
 
   aside {
-    width: 244px; flex: 0 0 244px; background: var(--side);
+    width: 208px; flex: 0 0 208px; background: var(--side);
     border-right: 1px solid var(--line);
+    transition: width .16s ease, flex-basis .16s ease;
     display: flex; flex-direction: column; padding: 14px 0 10px;
   }
   .brand {
-    display: flex; align-items: center; gap: 9px;
-    padding: 6px 18px 18px; font-size: 15px; font-weight: 650; letter-spacing: .01em;
+    display: flex; align-items: center; gap: 6px; justify-content: space-between;
+    padding: 6px 10px 16px 14px; font-size: 14px; font-weight: 650; letter-spacing: 0;
   }
-  .brand .dot {
-    width: 18px; height: 18px; border-radius: 50%;
-    background: conic-gradient(from 210deg, #f26522, #f7a03c, #f2c14e, #e8654e, #f26522);
-    flex: 0 0 auto;
+  /* 标题要完整显示：侧栏 208 - 两侧 14 = 180px 可用，
+     14px 下 "Feishu Bridge Claude" 约 150px，留得下。省略号只是最后的保险。 */
+  .brand .brandname {
+    flex: 1 1 auto; min-width: 0; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
   }
   .sectlabel {
     font-size: 11.5px; color: var(--muted); padding: 2px 20px 6px;
@@ -102,10 +111,12 @@
   nav button[aria-current="true"] .ico { color: var(--fg); }
   nav button .nm { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   nav button .cnt { font-size: 11px; color: var(--muted); }
-  /* 导航分组标签（设置 / 插件）。不写死页名，页名来自后端 schema。 */
+  /* 导航分组标签（设置 / 插件）。不写死页名，页名来自后端 schema。
+     左边距要和菜单图标那一列对齐：nav 自己有 10px padding，按钮里再有 10px，
+     图标盒子的左边就在 20px；这里再写 20 就会多缩进一格（实测 30px）。 */
   .navsect {
     font-size: 11.5px; letter-spacing: .06em; color: var(--muted);
-    padding: 14px 20px 5px; text-transform: none;
+    padding: 14px 10px 5px; text-transform: none;
   }
   .sidefoot {
     margin-top: auto; padding: 12px 18px 2px; font-size: 11.5px; color: var(--muted);
@@ -118,16 +129,49 @@
     padding: 16px 32px 12px; border-bottom: 1px solid transparent;
   }
   .topbar h1 { font-size: 17px; font-weight: 650; margin: 0; letter-spacing: .01em; flex: 0 0 auto; }
-  /* 副标题里是配置文件的绝对路径，没有断行机会。不给省略号的话它会把整个
-     顶栏撑得比窗口还宽，窄屏上正文跟着横向溢出。 */
-  .topbar .sub {
-    font-size: 12.5px; color: var(--muted); margin-left: 2px;
-    min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  /* 标题右边的问号：说明放气泡里，标题行只留页名。
+     气泡绝对定位，不吃布局宽度，长说明也不会把顶栏撑坏。 */
+  .topbar .topq {
+    flex: 0 0 auto; width: 16px; height: 16px; border-radius: 50%;
+    border: 1px solid var(--line-strong); color: var(--muted);
+    font-size: 10.5px; line-height: 14px; text-align: center;
+    position: relative; cursor: help; user-select: none; font-weight: 400;
   }
+  .topbar .topq[hidden] { display: none; }
+  .topbar .topq::after {
+    content: attr(data-tip);
+    position: absolute; left: 0; top: calc(100% + 8px);
+    width: max-content; max-width: 380px; white-space: normal;
+    background: var(--fg); color: var(--page);
+    padding: 7px 10px; border-radius: 7px; font-size: 12px; line-height: 1.5;
+    text-align: left; opacity: 0; pointer-events: none; transition: opacity .12s;
+    z-index: 20; box-shadow: 0 4px 14px rgba(0, 0, 0, .16);
+  }
+  .topbar .topq:hover::after, .topbar .topq:focus-visible::after { opacity: 1; }
   .topbar .spacer { flex: 1 1 auto; }
 
   .scroll { flex: 1 1 auto; overflow: auto; padding: 4px 32px 28px; }
-  .inner { max-width: 880px; }
+  /* 内容铺满可用宽度，左右留固定的 32px。以前这里卡了 880px 上限，
+     窗口一大右边就空出一大片。 */
+  .inner { max-width: none; }
+
+  /* ---- 收起 / 展开侧栏（cc-switch 那种：收起来只剩图标） ---- */
+  aside.rail { width: 64px; flex: 0 0 64px; }
+  /* 收起后标题收掉，只留展开按钮，并且它就是这一列的第一个按钮 */
+  aside.rail .brand { justify-content: center; padding: 6px 0 10px; }
+  aside.rail .brandname { display: none; }
+  aside.rail nav { padding: 0 8px; }
+  aside.rail nav button { justify-content: center; gap: 0; padding: 9px 0; }
+  aside.rail nav button .nm, aside.rail nav button .cnt { display: none; }
+  aside.rail .navsect { display: none; }
+  aside.rail .sidefoot { display: none; }
+  .icobtn {
+    width: 30px; height: 30px; flex: 0 0 auto; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    border: 1px solid transparent; border-radius: 7px; background: none;
+    color: var(--muted); font-size: 15px; line-height: 1; cursor: pointer;
+  }
+  .icobtn:hover { background: var(--hover); color: var(--fg); }
 
   /* ---- 分组：标题在卡片外，卡片是一组行 ---- */
   .group { margin: 22px 0 0; }
@@ -168,23 +212,45 @@
   }
   .rowctl { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
   .row.stacked .rowctl { width: 100%; }
-  /* 多行控件那一行：「恢复默认」贴在标题右侧，不跟着输入框垂直居中 */
   .row.stacked .rowctltop { display: flex; align-items: center; gap: 8px; }
 
   /* ---- 控件 ---- */
-  input[type=text], input[type=password], input[type=number], select, textarea {
+  input[type=text], input[type=password], input[type=number], textarea {
     background: var(--field); border: 1px solid var(--line-strong);
     border-radius: 8px; padding: 6px 10px; font-size: 13.5px;
     outline: none; transition: border-color .12s, box-shadow .12s;
   }
   input[type=text], input[type=password] { width: 380px; max-width: 100%; }
   input[type=number] { width: 120px; text-align: left; }
-  select { width: 190px; appearance: none; padding-right: 26px; cursor: pointer;
-    background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
-                      linear-gradient(135deg, var(--muted) 50%, transparent 50%);
-    background-position: calc(100% - 13px) 52%, calc(100% - 8px) 52%;
-    background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
+  /* 自绘下拉：按钮长得像输入框，箭头用旋转的小方块画，没有拼接缝 */
+  .selbtn {
+    display: inline-flex; align-items: center; justify-content: space-between; gap: 10px;
+    min-width: 150px; max-width: 100%;
+    background: var(--field); color: var(--fg); border: 1px solid var(--line-strong);
+    border-radius: 8px; padding: 7px 10px; font-size: 13.5px; cursor: pointer;
+    text-align: left; outline: none; transition: border-color .12s, box-shadow .12s;
   }
+  .selbtn:hover { border-color: color-mix(in srgb, var(--line-strong) 60%, var(--fg)); }
+  .selbtn:focus-visible { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .selbtn .sellabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .selbtn .chev {
+    flex: 0 0 auto; width: 7px; height: 7px; margin-right: 2px;
+    border-right: 1.6px solid var(--muted); border-bottom: 1.6px solid var(--muted);
+    transform: rotate(45deg) translate(-1px, -1px);
+  }
+  .selpanel {
+    position: fixed; z-index: 60; padding: 4px; max-height: 280px; overflow: auto;
+    background: var(--page); border: 1px solid var(--line-strong); border-radius: 10px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, .16);
+  }
+  .selopt {
+    display: block; width: 100%; text-align: left; border: 0; background: none;
+    color: var(--fg); font-size: 13px; line-height: 1.5; padding: 7px 10px;
+    border-radius: 7px; cursor: pointer; outline: none;
+  }
+  .selopt:hover, .selopt:focus-visible { background: var(--hover); }
+  .selopt.on { background: var(--accent-soft); color: var(--accent); font-weight: 550; }
+
   textarea {
     width: 100%; min-height: 76px; resize: vertical;
     font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
@@ -226,14 +292,24 @@
     box-shadow: 0 1px 2px rgba(0, 0, 0, .1);
   }
 
-  .reset {
-    border: 0; background: none; color: var(--muted); cursor: pointer;
-    font-size: 11.5px; padding: 3px 5px; border-radius: 6px; white-space: nowrap;
-    width: 62px; text-align: right;
+  /* 数值输入框 + 框内单位。
+     单位放在框里面：贴在框外时，单位是「天」还是「字节」会改变整组控件的宽度，
+     一列数字就左右错开了。框内固定宽度之后，怎么都对齐。 */
+  .numfield {
+    display: inline-flex; align-items: center; gap: 6px;
+    width: 176px; padding: 0 10px;
+    background: var(--field); border: 1px solid var(--line-strong); border-radius: 8px;
   }
-  .reset:hover { background: var(--hover); color: var(--fg); }
-  /* 隐藏时保留占位：否则同一列里有的行有按钮、有的没有，输入框会左右错开 */
-  .reset[hidden] { display: inline-block; visibility: hidden; }
+  .numfield:focus-within {
+    border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .numfield input[type=number] {
+    flex: 1 1 auto; width: 100%; border: 0; background: none;
+    padding: 7px 0; box-shadow: none;
+  }
+  .numfield .unit {
+    font-size: 12px; color: var(--muted); white-space: nowrap; flex: 0 0 auto;
+  }
 
   /* ---- 顶部提示条 ---- */
   .banner {
@@ -251,7 +327,8 @@
     display: flex; align-items: center; gap: 10px;
     padding: 12px 32px; border-top: 1px solid var(--line); background: var(--page);
   }
-  #msg { margin-right: auto; font-size: 12.5px; color: var(--muted); }
+  /* 按钮靠左（最常见的动作用拇指最顺的位置），提示文字占掉剩下的宽度 */
+  #msg { margin-left: auto; font-size: 12.5px; color: var(--muted); text-align: right; }
   #msg.err { color: var(--err); }
   #msg.ok { color: var(--accent); }
   button.btn {
@@ -300,6 +377,108 @@
   .note { font-size: 12px; color: var(--muted); margin-top: 10px; }
   .loading { padding: 60px 0; text-align: center; color: var(--muted); }
 
+  /* ---- 卡片式数组编辑器（schema 里声明 ui:widget=cards 的配置项） ---- */
+  .pol { }
+  .pol + .pol { border-top: 1px solid var(--line); }
+  .poloff .polmain { opacity: .5; }
+  /* 拖动排序：拖起时整条变淡，落点用一条上边框标出来 */
+  .pol.dragging { opacity: .45; }
+  .pol.dropzone { box-shadow: inset 0 2px 0 var(--accent); }
+  .grip {
+    cursor: grab; color: var(--muted); font-size: 15px; line-height: 1;
+    padding: 2px 3px; border-radius: 5px; user-select: none;
+  }
+  .grip:hover { background: var(--hover); color: var(--fg); }
+  .grip:active { cursor: grabbing; }
+  .polrow { display: flex; align-items: flex-start; gap: 14px; padding: 14px 18px; }
+  .polmain { flex: 1 1 auto; min-width: 0; }
+  .polname { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 550; }
+  .polname .idx {
+    font-size: 11px; color: var(--muted); border: 1px solid var(--line-strong);
+    border-radius: 5px; padding: 0 5px; line-height: 16px;
+  }
+  .polwhen { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip {
+    font-size: 11.5px; line-height: 18px; padding: 1px 8px; border-radius: 999px;
+    background: var(--hover); color: var(--muted); border: 1px solid var(--line);
+    white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  }
+  .chip.when { color: var(--fg); background: var(--active); }
+  .polreply { margin-top: 8px; font-size: 12.5px; color: var(--muted); }
+  .polnote { padding: 0 18px 12px; }
+  .polreply b { font-weight: 550; color: var(--fg); }
+  .polacts { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+  button.mini {
+    border: 1px solid var(--line-strong); background: var(--page); color: var(--fg);
+    padding: 4px 10px; border-radius: 7px; cursor: pointer; font-size: 12.5px;
+  }
+  button.mini:hover { background: var(--hover); }
+  button.mini.danger { color: var(--err); border-color: color-mix(in srgb, var(--err) 34%, transparent); }
+  .polfoot { padding: 14px 18px; border-top: 1px solid var(--line); }
+  /* 编辑弹窗：比预览弹窗宽一点，里面是表单 */
+  dialog.polform { width: min(760px, 94vw); }
+  .frm { display: flex; flex-direction: column; gap: 14px; }
+  .fld { display: flex; flex-direction: column; gap: 6px; }
+  /* .fld 自己声明了 display:flex，浏览器对 [hidden] 的默认 display:none 会被它压掉——
+     不补这一条，按条件隐藏的字段（比如「安静多少秒」）会一直显出来。 */
+  .fld[hidden] { display: none; }
+  .fld > label { font-size: 12.5px; color: var(--muted); }
+  .fld > label b { color: var(--fg); font-weight: 550; }
+  .fld input[type=text], .fld input[type=number], .fld .selbtn { width: 100%; }
+  /* 一行里并排的时候，下拉和数字不该各占满半行——按内容给个固定宽度，
+     剩下的空间留给文字输入（匹配文本往往很长） */
+  .fld-inline-group .fld-inline .selbtn { width: 220px; }
+  .fld-inline-group .fld-inline input[type=number] { width: 110px; }
+  .condrow { display: flex; align-items: center; gap: 8px; }
+  .condrow input[type=text] { flex: 1 1 auto; }
+  /* 一行里的子字段：列宽由声明顺序决定，下拉固定、文本吃掉剩余宽度 */
+  .condcell { display: flex; min-width: 0; }
+  .condcell:first-child { flex: 0 0 150px; }
+  .condcell input, .condcell .selbtn { width: 100%; }
+  /* 自绘下拉有 min-width，放在窄格子里会被切掉半截箭头 */
+  .condcell .selbtn { min-width: 0; }
+  .condrow .condcell + .condcell { flex: 1 1 auto; }
+  /* 同一行里并排的字段（schema 里共用一个 inline 值的那些）：
+     整组一个标题，下面一行控件——左边是「怎么比对 / 什么时候」的下拉，右边是内容。 */
+  .fld-inline-group { display: flex; flex-direction: column; align-items: stretch; gap: 6px; }
+  .fld-inline-group > label { font-size: 12.5px; color: var(--muted); }
+  .fld-inline-group > .rowline { display: flex; align-items: flex-start; gap: 10px; }
+  .fld-inline-group .fld-inline { min-width: 0; gap: 0; }
+  .fld-inline-group .fld-inline:first-child { flex: 0 0 220px; }
+  .fld-inline-group .fld-inline:not(:first-child) { flex: 1 1 auto; }
+  .fld-inline-group .hint { white-space: nowrap; }
+  .fld-inline-group[hidden] { display: none; }
+  /* 并排里的控件自己不再带标签，所以那层 .fld 的 gap 要收掉 */
+  .fld-inline-group .fld-inline > * { margin: 0; }
+  .fld-inline-group .fld-inline .rowline { align-items: center; }
+  .hint { font-size: 12px; color: var(--muted); }
+  .rowline { display: flex; align-items: center; gap: 10px; }
+  .seg2 { display: inline-flex; background: var(--hover); border-radius: 8px; padding: 2px; gap: 2px; }
+  .seg2 button {
+    border: 0; background: none; color: var(--muted); cursor: pointer;
+    padding: 4px 11px; border-radius: 6px; font-size: 12.5px; white-space: nowrap;
+  }
+  .seg2 button[aria-pressed="true"] {
+    background: var(--page); color: var(--fg); font-weight: 550;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .1);
+  }
+  .frm .err { font-size: 12px; color: var(--err); }
+
+  /* 删除一律用图标：一排中文文字按钮会把整行挤满，主次也分不出来 */
+  button.iconbtn {
+    border: 1px solid transparent; background: none; color: var(--muted);
+    width: 28px; height: 28px; line-height: 1; border-radius: 7px;
+    cursor: pointer; font-size: 13px; flex: 0 0 auto;
+  }
+  button.iconbtn:hover { background: var(--hover); color: var(--fg); }
+  button.iconbtn.danger:hover { color: var(--err); border-color: color-mix(in srgb, var(--err) 34%, transparent); }
+
+  /* 编辑弹窗里的「触发条件」是子对象数组：每个条件一张小卡 */
+  .tcard { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--side); }
+  .tcard + .tcard { margin-top: 8px; }
+  .tcardhead { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+  .tcardhead .tno { font-size: 12px; color: var(--muted); }
+
   /* 窄屏：侧栏收成顶部横排，仍然是同一份 DOM */
   @media (max-width: 720px) {
     .shell { flex-direction: column; height: auto; overflow: visible; }
@@ -312,7 +491,7 @@
     .panel { overflow: visible; }
     .scroll { padding: 4px 16px 20px; overflow: visible; }
     .topbar { flex-wrap: wrap; padding-left: 16px; padding-right: 16px; }
-    .topbar .sub { flex: 1 1 100%; white-space: normal; }
+    .topbar .topq::after { max-width: 260px; }
     .actions { padding-left: 16px; padding-right: 16px; }
     .row { flex-direction: column; align-items: stretch; gap: 8px; }
     .rowctl { width: 100%; }
@@ -323,7 +502,7 @@
   /* 极窄屏：底部操作条改成两行，否则提示文字把两个按钮挤出屏幕 */
   @media (max-width: 480px) {
     .actions { flex-wrap: wrap; }
-    #msg { flex: 1 1 100%; margin-right: 0; }
+    #msg { flex: 1 1 100%; margin-left: 0; text-align: left; }
   }
 </style>
 </head>
@@ -331,7 +510,10 @@
 
 <div class="shell">
   <aside>
-    <div class="brand"><span class="dot"></span>Feishu Bridge Claude</div>
+    <div class="brand">
+      <span class="brandname">Feishu Bridge Claude</span>
+      <button class="icobtn" id="btn-side" title="收起侧栏" aria-label="收起或展开侧栏">«</button>
+    </div>
     <nav id="nav"></nav>
     <div class="sidefoot" id="sidefoot"></div>
   </aside>
@@ -339,15 +521,16 @@
   <section class="panel">
     <div class="topbar">
       <h1 id="title">配置</h1>
-      <span class="sub" id="subtitle"></span>
+      <span class="q topq" id="subtitle" tabindex="0" role="note" hidden>?</span>
       <span class="spacer"></span>
+      <button class="btn" id="btn-reset-page" title="把本页所有配置恢复成默认值（还没保存）">恢复本页默认</button>
     </div>
     <div class="scroll" id="page"><div class="loading">正在读取配置…</div></div>
     <div class="actions">
-      <div id="msg"></div>
-      <button class="btn" id="btn-preview">只看改动</button>
-      <button class="btn" id="btn-save">保存</button>
       <button class="btn primary" id="btn-save-restart">保存并重启</button>
+      <button class="btn" id="btn-save">保存</button>
+      <button class="btn" id="btn-preview">只看改动</button>
+      <div id="msg"></div>
     </div>
   </section>
 </div>
@@ -358,6 +541,16 @@
   <div class="dlgfoot">
     <button class="btn" id="dlg-cancel">取消</button>
     <button class="btn primary" id="dlg-apply" hidden>确认写入</button>
+  </div>
+</dialog>
+<!-- 结构化编辑弹窗：一行一条策略。与上面的预览弹窗分开，因为语义完全不同：
+     预览是只读 + 写入确认，这个是在改一个对象。 -->
+<dialog id="pol-dlg" class="polform">
+  <div class="dlghead" id="pol-title">编辑这一条</div>
+  <div class="dlgbody" id="pol-body"></div>
+  <div class="dlgfoot">
+    <button class="btn" id="pol-cancel">取消</button>
+    <button class="btn primary" id="pol-ok">确定</button>
   </div>
 </dialog>
 
@@ -373,6 +566,15 @@ const navEl = document.getElementById('nav');
 const pageEl = document.getElementById('page');
 const titleEl = document.getElementById('title');
 const subtitleEl = document.getElementById('subtitle');
+
+// 页标题右边的「?」：有说明才冒出来，没有整颗藏掉（不留一个点下去没反应的问号）。
+// 气泡正文是 CSS 的 content，读屏和键盘拿不到，所以同时挂在 aria-label 上。
+function setSubtitleTip(text) {
+  const tip = String(text || '').trim();
+  subtitleEl.dataset.tip = tip;
+  subtitleEl.setAttribute('aria-label', tip || '页面说明');
+  subtitleEl.hidden = !tip;
+}
 const sidefoot = document.getElementById('sidefoot');
 const msgEl = document.getElementById('msg');
 const dlg = document.getElementById('dlg');
@@ -408,6 +610,18 @@ function h(tag, props, ...kids) {
 function showMsg(text, kind) {
   msgEl.textContent = text || '';
   msgEl.className = kind || '';
+}
+
+// 标题后面跟单位。单位只在 schema 的 `unit` 里写一次，标题不再各自写「（小时）」——
+// 两处维护迟早对不上（而且很容易只改了一处）。
+function unitOf(spec) {
+  return ((spec && spec['x-ui']) || {}).unit || '';
+}
+
+function withUnit(spec, key) {
+  const t = (spec && spec.title) || key || '';
+  const u = unitOf(spec);
+  return u ? `${t}（${u}）` : t;
 }
 
 async function api(path, body) {
@@ -458,6 +672,14 @@ function widgetOf(spec) {
   return 'text';
 }
 
+// 结构化编辑器能不能接这一项：得声明「一条里有哪几个字段」。
+// 没声明就退回 JSON 文本框——**加一种新的数组型配置时不必改这个页面**，
+// 只要在 schema 里写 ui:fields。
+function cardsSpec(spec) {
+  const ui = spec['x-ui'] || {};
+  return ui.widget === 'cards' && ui.fields ? ui.fields : null;
+}
+
 function fmt(v) {
   if (typeof v === 'string') return v === '' ? '空' : JSON.stringify(v);
   if (v && typeof v === 'object') {
@@ -471,6 +693,16 @@ function same(a, b) {
   if (a === b) return true;
   if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false;
   try { return JSON.stringify(a) === JSON.stringify(b); } catch (_) { return false; }
+}
+
+// showIf 的判定：equals 是「等于才显示」，notEquals 是「不等于才显示」。
+// 后者用来表达「这个字段跟当前选项无关」——例如某个时机下这类配置根本不生效，
+// 那就整块藏掉，而不是留一个填了也不起作用的空位。
+function showOk(cond, val) {
+  if (!cond) return true;
+  if (cond.equals !== undefined) return same(val, cond.equals);
+  if (cond.notEquals !== undefined) return !same(val, cond.notEquals);
+  return true;
 }
 
 // 按 x-ui.group 分组；组内保持 schema 的声明顺序（顺序是维护者刻意排的，不排序）
@@ -487,9 +719,103 @@ function grouped(properties) {
 
 function markDirty() { showMsg('有未保存的改动'); }
 
+// ---- 下拉框 ----
+//
+// 为什么不用原生 <select>：选项弹窗是系统画的，Windows 上就是一块蓝底方框，
+// 改不动；自绘箭头的两个半三角拼起来中间还会显出一道缝。这里用按钮 + 浮层自己画。
+// 浮层挂在最近的 <dialog> 里（有就挂它）：modal dialog 在浏览器的 top layer，
+// 挂到 body 上的浮层会被它整块盖住。
+let openSelect = null;
+
+function closeSelect() {
+  if (!openSelect) return;
+  openSelect.panel.remove();
+  openSelect = null;
+}
+
+document.addEventListener('click', () => closeSelect());
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSelect(); });
+// 页面或弹窗内部一滚动，浮层就对不上位置了，直接收起来（capture 才能收到内部滚动）
+document.addEventListener('scroll', () => closeSelect(), true);
+window.addEventListener('resize', () => closeSelect());
+
+function buildSelect(options, cur) {
+  const opts = options || [];
+  const label = h('span', { class: 'sellabel' });
+  const btn = h('button', { class: 'selbtn', type: 'button', 'aria-haspopup': 'listbox' },
+    label, h('span', { class: 'chev', 'aria-hidden': 'true' }));
+  let value = cur;
+
+  const labelOf = (v) => {
+    const hit = opts.find((o) => same(o.value, v));
+    return hit ? hit.label : String(v === undefined ? '' : v);
+  };
+  const paint = () => { label.textContent = labelOf(value); };
+  paint();
+
+  const choose = (o) => {
+    value = o.value;
+    paint();
+    closeSelect();
+    btn.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+
+  const open = () => {
+    closeSelect();
+    const panel = h('div', { class: 'selpanel', role: 'listbox' });
+    for (const o of opts) {
+      panel.appendChild(h('button', {
+        class: 'selopt' + (same(o.value, value) ? ' on' : ''),
+        type: 'button', role: 'option', text: o.label,
+        onclick: (e) => { e.stopPropagation(); choose(o); },
+      }));
+    }
+    // 挂在最近的 modal 里，否则会被 dialog 的顶层面板盖住
+    const host = btn.closest('dialog[open]') || document.body;
+    host.appendChild(panel);
+
+    const rect = btn.getBoundingClientRect();
+    panel.style.width = `${Math.max(rect.width, 150)}px`;
+    panel.style.left = `${rect.left}px`;
+    // 下面放不下就往上翻
+    const need = panel.offsetHeight + 8;
+    const below = window.innerHeight - rect.bottom;
+    panel.style.top = `${below >= need || rect.top < need ? rect.bottom + 6 : rect.top - panel.offsetHeight - 6}px`;
+    openSelect = { panel, btn };
+    const on = panel.querySelector('.selopt.on');
+    if (on) on.focus();
+  };
+
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (openSelect && openSelect.btn === btn) closeSelect();
+    else open();
+  });
+  btn.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown') { e.preventDefault(); open(); }
+  });
+  // 浮层里上下键在选项间移动，Esc 收起
+  document.addEventListener('keydown', (e) => {
+    if (!openSelect || !openSelect.panel.contains(document.activeElement)) return;
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const items = [...openSelect.panel.querySelectorAll('.selopt')];
+    const i = items.indexOf(document.activeElement);
+    const next = items[(i + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length];
+    if (next) next.focus();
+  });
+
+  btn.get = () => value;
+  return btn;
+}
+
 // ---- 一行 = 标题 + 控件 ----
 
 function buildRow(scope, key, spec) {
+  // 声明了 ui:fields 的数组项走卡片编辑器；没声明的照旧用 JSON 文本框。
+  // 判断只看 schema，不看 key 名——页面不认识任何具体配置项。
+  if (cardsSpec(spec)) return buildCardsRow(scope, key, spec);
+
   const kinds = widgetOf(spec);
   const cur = scopeValues(scope)[key];
   const def = scopeDefaults(scope)[key];
@@ -500,6 +826,7 @@ function buildRow(scope, key, spec) {
   // 当前值是否与默认值相同，决定要不要露出「恢复默认」。
   // 必须随输入重算：只在渲染时算一次的话，用户把值改掉后反而看不到这个按钮了。
   const currentValue = () => {
+    if (input.dataset.kind === 'select') return input.get();   // 自绘下拉：值就是选项原值
     if (input.dataset.kind === 'boolean') return input.checked;
     if (input.dataset.kind === 'number') return input.value === '' ? undefined : Number(input.value);
     if (input.dataset.kind === 'json') {
@@ -521,13 +848,8 @@ function buildRow(scope, key, spec) {
     input.dataset.kind = 'json';
     ctl.appendChild(input);
   } else if (kinds === 'select') {
-    input = h('select');
-    input.dataset.kind = spec.type === 'integer' || spec.type === 'number' ? 'number' : 'text';
-    for (const o of (spec['x-ui'] || {}).options || []) {
-      const opt = h('option', { value: String(o.value), text: o.label });
-      if (same(o.value, cur)) opt.selected = true;
-      input.appendChild(opt);
-    }
+    input = buildSelect((spec['x-ui'] || {}).options, cur);
+    input.dataset.kind = 'select';
     ctl.appendChild(input);
   } else {
     const type = kinds === 'password' ? 'password' : (kinds === 'number' ? 'number' : 'text');
@@ -548,9 +870,6 @@ function buildRow(scope, key, spec) {
   input.dataset.scope = scope;
   input.dataset.key = key;
 
-  // 「恢复默认」按钮的显隐跟随当前值，先声明出来，下面的 commit 要用
-  let syncReset = () => {};
-
   // 每次输入都写进草稿：面板切换会重绘，改动不能丢。
   // 草稿是「用户此刻填的内容」，保存与预览都从它取。
   const commit = () => {
@@ -558,50 +877,512 @@ function buildRow(scope, key, spec) {
     if (v === undefined && input.dataset.kind === 'number') return;   // 留空 = 不改
     setDraft(scope, key, v);
     markDirty();
-    syncReset();
   };
   input.addEventListener('input', commit);
   input.addEventListener('change', commit);
 
   // 说明折叠进 ? 气泡里，行本身保持干净；默认值也放进去
-  // 按钮始终存在（没有默认值时永远隐藏）：同一列里有的行有按钮、有的没有，
-  // 输入框会左右错开，看着像没对齐。
-  const reset = h('button', {
-    class: 'reset', type: 'button', text: '恢复默认',
-    onclick: () => {
-      if (def === undefined) return;
-      if (input.dataset.kind === 'boolean') input.checked = def === true;
-      else if (input.dataset.kind === 'json') input.value = JSON.stringify(def, null, 2);
-      else input.value = def === undefined ? '' : String(def);
-      setDraft(scope, key, def);
-      markDirty();
-      syncReset();
-    },
-  });
-  if (def !== undefined) {
-    syncReset = () => { reset.hidden = same(currentValue(), def); };
-  }
-
   const tips = [spec.description || '', def !== undefined ? `默认 ${fmt(def)}` : ''].filter(Boolean);
   // 顺序：中文名 → 键名 → ? 气泡。键名放中间，扫一眼就能对上 config.json，
-  // 但不抢中文名字的注意力。
+  // 但不抢中文名字的注意力。单位直接写进标题（「最多显示多少字（字）」）——
+  // 只靠输入框旁边那两个字，扫标题时还是不知道这一项是什么量纲。
   const label = h('div', { class: 'rowlabel' },
-    h('span', { class: 't', text: spec.title || key }),
+    h('span', { class: 't', text: withUnit(spec, key) }),
     h('span', { class: 'key', text: key }),
     tips.length ? h('span', {
       class: 'q', tabindex: '0', role: 'note', text: '?',
       'data-tip': tips.join('　'),
     }) : null);
 
-  const stacked = kinds === 'json';
-  // 多行控件那一行很高，按钮跟着输入框居中会飘在中间；贴到标题行右侧更顺眼
-  if (stacked) label.appendChild(reset);
-  else ctl.appendChild(reset);
-  if (def === undefined) reset.hidden = true;
-  else syncReset();
+  // 单位放进输入框里（而不是贴在框外面）：外面贴着的话，单位字数一变，
+  // 整组控件就跟着左右挪，一列数字对不齐。框内固定宽度，怎么都对得齐。
+  if (unitOf(spec) && input.dataset.kind === 'number') {
+    ctl.removeChild(input);
+    ctl.appendChild(h('div', { class: 'numfield' }, input,
+      h('span', { class: 'unit', text: unitOf(spec) })));
+  }
 
+  const stacked = kinds === 'json';
   return h('div', { class: stacked ? 'row stacked' : 'row' }, label, ctl);
 }
+
+// ---- 结构化编辑器：一条值一张卡，点开弹窗编辑 ----
+//
+// 它把某个数组型配置渲染成「卡片列表 + 编辑弹窗」，字段、下拉选项、哪些字段
+// 在什么条件下出现，**全部来自 schema 的 x-ui**（ui:fields / ui:itemSummary …），
+// 页面里没有「策略」「触发条件」这些业务词。所以它是通用的：任何数组型配置
+// 只要在 plugin.json 里声明 ui:widget=cards + ui:fields，就会变成这样。
+//
+// 改动直接写进草稿（与 JSON 文本框同一个去处），保存仍走原来的 preview/save，
+// 所以校验、diff、备份、重启这些闸门一条都不用重写。
+let dragIndex = null;   // 正在拖动的那一条的下标；没有在拖时为 null
+
+function buildCardsRow(scope, key, spec) {
+  const ui = spec['x-ui'];
+  const fields = ui.fields;
+  const def = scopeDefaults(scope)[key];
+  // 直接挂在分组卡片里：外面再包一层「标题 + 卡片」会变成
+  // 「策略」标题里套「策略」标题、「卡片」里套「卡片」，白占一层。
+  const host = h('div', { class: 'pols' });
+
+  const currentList = () => {
+    const v = scopeValues(scope)[key];
+    if (Array.isArray(v)) return v;
+    if (Array.isArray(def)) return def;
+    return [];
+  };
+  const write = (list) => {
+    setDraft(scope, key, list);
+    markDirty();
+    draw();
+  };
+
+  const labelOf = (fieldSpec, value) => {
+    const opts = (fieldSpec || {}).options || [];
+    const hit = opts.find((o) => o.value === value);
+    return hit ? hit.label : String(value === undefined ? '' : value);
+  };
+
+  // 卡片摘要。两种来源：
+  //   · 顶层字段：ui:itemSummary 里的项直接取 item[field]
+  //   · 子数组字段（from / ui:from）：对 item[from] 里的每一条各算一组，渲染成一行
+  // 带 showIf 的字段只在条件成立时才出现——否则「安静 900 秒」会印在
+  // 一条只看「本轮结束」的策略上，纯误导。
+  const summarise = (f, s, v) => {
+    if (s.kind === 'list') {
+      const arr = Array.isArray(v) ? v : (typeof v === 'string' && v ? [v] : []);
+      // 条目可以是字符串，也可以是对象——那时按 s.text 指的那一格取文字
+      const items = arr.map((x) => (x && typeof x === 'object')
+        ? String(x[s.text || 'text'] === undefined ? '' : x[s.text || 'text']).trim()
+        : String(x).trim()).filter(Boolean);
+      const text = items.length ? items.map((x) => `「${x}」`).join(' ') : (s.empty || '');
+      return text ? `${s.prefix || ''}${text}` : null;
+    }
+    if (s.kind === 'text') {
+      if (v === undefined || v === '' || v === null) return null;
+      // hideZero：「等于 0 就等于没设」的字段（等待时长之类）别在卡片上写出来
+      if (s.hideZero && Number(v) === 0) return null;
+      return `${s.prefix || ''}${v}${s.suffix || ''}`;
+    }
+    return `${s.prefix || ''}${labelOf(f, v)}`;
+  };
+
+  const summary = (item) => {
+    const chips = [];
+    const plain = [];
+    for (const s of ui.itemSummary || []) {
+      const from = s.from;
+      if (from) continue;
+      const f = fields[s.field] || {};
+      if (f.showIf && !showOk(f.showIf, item[f.showIf.field])) continue;
+      const text = summarise(f, s, item[s.field]);
+      if (text) plain.push(text);
+    }
+    if (plain.length) chips.push({ text: plain.join(' · '), when: true });
+
+    const froms = new Set((ui.itemSummary || []).map((s) => s.from).filter(Boolean));
+    for (const from of froms) {
+      const sub = fields[from] || {};
+      const itemFields = sub.item || {};
+      const specs = (ui.itemSummary || []).filter((s) => s.from === from);
+      const list = Array.isArray(item[from]) ? item[from] : [];
+      for (const t of list) {
+        // 一个条件一张 chip：把这一次拿到的几段拼起来（开头的分隔符不属于第一段，
+        // 否则空的条件会留下一个孤零零的「·」）
+        const parts = [];
+        for (const s of specs) {
+          const f = itemFields[s.field] || {};
+          if (f.showIf && !showOk(f.showIf, t[f.showIf.field])) continue;
+          const text = summarise(f, s, t[s.field]);
+          if (text) parts.push(text);
+        }
+        if (parts.length) chips.push({ text: parts.join(' · ') });
+      }
+    }
+    return chips;
+  };
+
+  function draw() {
+    host.textContent = '';
+    const list = currentList();
+
+    if (!list.length) {
+      host.appendChild(h('div', { class: 'polrow' },
+        h('div', { class: 'polmain' },
+          h('div', { class: 'polname', text: '还没有任何一条' }),
+          h('div', { class: 'polreply', text: '加一条之后，满足条件时就会按它自动回复。' }))));
+    }
+
+    list.forEach((item, i) => {
+      const off = ui.itemEnabled && item[ui.itemEnabled] === false;
+      const chips = summary(item || {});
+      // 拖拽把手：没有它谁也看不出这行能拖。只有把手能起拖，
+      // 免得点「编辑」「开关」「删除」时手一抖把顺序改了。
+      const grip = h('span', { class: 'grip', text: '⠿', title: '按住拖动，调整先后顺序' });
+      grip.draggable = true;
+      const row = h('div', { class: off ? 'pol poloff' : 'pol' },
+        h('div', { class: 'polrow' },
+          h('div', { class: 'polmain' },
+            h('div', { class: 'polname' },
+              grip,
+              h('span', { class: 'idx', text: String(i + 1) }),
+              h('span', { text: (item && item[ui.itemTitle || 'name']) || '（未命名）' })),
+            chips.length ? h('div', { class: 'polwhen' },
+              ...chips.map((c) => h('span', { class: c.when ? 'chip when' : 'chip', text: c.text }))) : null),
+          h('div', { class: 'polacts' },
+            ui.itemEnabled ? buildToggle(item, i) : null,
+            h('button', { class: 'mini', type: 'button', text: '编辑',
+              onclick: () => openItemDialog(scope, key, spec, i, write) }),
+            iconDelete('删除这一条', () => write(currentList().filter((_, j) => j !== i))))));
+      // 顺序就是优先级（从上往下，先命中的生效），所以得能拖。
+      // 整行可拖：卡片里没有输入框，不会和选字打架。放下后按新顺序重写数组，
+      // draw() 会把序号和内容一起重画。
+      grip.addEventListener('dragstart', (e) => {
+        dragIndex = i;
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', String(i));   // Firefox 不设就不启动拖拽
+        row.classList.add('dragging');
+      });
+      grip.addEventListener('dragend', () => {
+        dragIndex = null;
+        row.classList.remove('dragging');
+      });
+      row.addEventListener('dragover', (e) => {
+        if (dragIndex === null || dragIndex === i) return;
+        e.preventDefault();                                   // 不 preventDefault 就不允许放下
+        row.classList.add('dropzone');
+      });
+      row.addEventListener('dragleave', () => row.classList.remove('dropzone'));
+      row.addEventListener('drop', (e) => {
+        e.preventDefault();
+        row.classList.remove('dropzone');
+        const from = dragIndex;
+        dragIndex = null;
+        if (from === null || from === i) return;
+        const next = currentList().slice();
+        next.splice(i, 0, next.splice(from, 1)[0]);
+        write(next);
+      });
+      host.appendChild(row);
+    });
+
+    const add = ui.itemAdd || {};
+    host.appendChild(h('div', { class: 'polfoot' },
+      h('button', { class: 'mini', type: 'button', text: '＋ 新增一条',
+        onclick: () => {
+          // 先按骨架落一条，再立刻打开编辑弹窗填内容——
+          // 直接塞一条空的会让用户回到列表里再点一次「编辑」。
+          const next = [...currentList(), JSON.parse(JSON.stringify(add))];
+          write(next);
+          openItemDialog(scope, key, spec, next.length - 1, write);
+        } }),
+      h('span', { class: 'hint', text: '　从上往下，先命中的那条生效。' })));
+    // 说明放在列表末尾，且跟着重绘画——以前它在 draw() 外面加一次，
+    // 编辑/新增一次就被清掉了。
+    if (spec.description) {
+      host.appendChild(h('div', { class: 'hint polnote', text: spec.description }));
+    }
+  }
+
+  // 卡片上的开关：只动「启用」那一项，与编辑弹窗里的同名开关是同一个值
+  function buildToggle(item, i) {
+    const input = h('input', { type: 'checkbox' });
+    input.checked = item[ui.itemEnabled] !== false;
+    input.addEventListener('change', () => {
+      const list = currentList().slice();
+      list[i] = { ...list[i], [ui.itemEnabled]: input.checked };
+      write(list);
+    });
+    return h('label', { class: 'sw', title: '启用 / 关闭这条', style: 'margin-right:2px' },
+      input, h('i'));
+  }
+
+  draw();
+  // 结构化编辑器必须自报家门：自测要能确认「这块是卡片编辑器、它能提交一个数组」，
+  // 不能只靠肉眼在浏览器里看。data-* 只是标记，不影响渲染。
+  host.dataset.cards = key;
+  return host;
+}
+
+// 删除一律用图标：一排「编辑 / 删除 / 删除条件」的中文按钮会把行挤满，
+// 而且要删的东西在视觉上分不出主次。图标 + title/aria-label 兼顾鼠标与读屏。
+function iconDelete(label, onclick) {
+  return h('button', {
+    class: 'iconbtn danger', type: 'button', text: '✕',
+    title: label, 'aria-label': label, onclick,
+  });
+}
+
+// 编辑弹窗：字段、控件、显示条件全按 ui:fields 渲染。
+let polDialogState = null;
+
+function openItemDialog(scope, key, spec, index, write) {
+  const ui = spec['x-ui'];
+  const fields = ui.fields;
+  const item = { ...(scopeValues(scope)[key] || [])[index] };
+  const body = document.getElementById('pol-body');
+  const dlg2 = document.getElementById('pol-dlg');
+  document.getElementById('pol-title').textContent = index === null ? '新增一条' : '编辑这一条';
+  body.textContent = '';
+
+  const form = h('div', { class: 'frm' });
+  const inputs = {};      // field → () => 当前值
+
+  // 一次渲染所有字段，靠 showIf 控制显隐（而不是重建 DOM）——
+  // 重建会让正在输入的光标跳走。
+  const rows = {};
+  for (const [name, f] of Object.entries(fields)) {
+    const wrap = h('div', { class: 'fld' });
+    const cur = item[name] !== undefined ? item[name] : f.default;
+    const get = buildFieldInput(name, f, cur, wrap);
+    inputs[name] = get;
+    rows[name] = wrap;
+    form.appendChild(wrap);
+  }
+
+  const syncVis = () => {
+    for (const [name, f] of Object.entries(fields)) {
+      if (!f.showIf) continue;
+      rows[name].hidden = !showOk(f.showIf, inputs[f.showIf.field] && inputs[f.showIf.field]());
+    }
+  };
+  syncVis();
+  // 任一控件改动都可能改变「哪些字段该出现」，所以在表单上统一听一次，
+  // 而不是让每个字段自己管——那样加一种控件就得记着接一次。
+  form.addEventListener('change', syncVis);
+  form.addEventListener('input', syncVis);
+
+  body.appendChild(form);
+  polDialogState = { scope, key, spec, index, write, collect: () => {
+    const out = {};
+    // 弹窗里没声明的字段（比如「启用」）原样带回去：它在卡片上由开关控制，
+    // 不该因为编辑一次文案就被抹掉。
+    for (const k of Object.keys(item)) if (!(k in fields)) out[k] = item[k];
+    for (const name of Object.keys(fields)) {
+      // 被 showIf 藏起来的字段不写进配置：藏了却还在生效是最难查的那种坑
+      // （比如「什么时候」已经改成还在跑，可匹配文本那几行还留在数据里）。
+      if (rows[name].hidden) continue;
+      out[name] = inputs[name]();
+    }
+    return out;
+  } };
+  dlg2.showModal();
+}
+
+// 字段控件工厂。返回一个「读当前值」的函数；showIf 的显隐由外层表单统一处理。
+// f 的形状见 plugin.json 的 ui:fields：type 为 text / textarea / number /
+// switch / select / list（一组字符串） / triggers（一组子对象）。
+function buildFieldInput(name, f, cur, wrap) {
+  // 并排的伙伴字段会共用一句标签（声明里 title 留空的那个不画标签），
+  // 所以这里的标题可能为空——空就不占位，让控件自己对齐。
+  const title = f.title ? h('label', {}, h('b', { text: f.title })) : null;
+  let get;
+
+  if (f.type === 'switch') {
+    const input = h('input', { type: 'checkbox' });
+    input.checked = cur === true;
+    wrap.appendChild(h('div', { class: 'rowline' }, h('label', { class: 'sw' }, input, h('i')), title));
+    get = () => input.checked;
+  } else if (f.type === 'select') {
+    const sel = buildSelect(f.options, cur);
+    wrap.append(sel);
+    if (title) wrap.insertBefore(title, sel);
+    get = () => sel.get();
+  } else if (f.type === 'number') {
+    const input = h('input', { type: 'number', step: '1' });
+    input.value = cur === undefined || cur === null ? '' : String(cur);
+    if (title) wrap.appendChild(title);
+    // suffix：并排组里数字后面的单位（「秒没动静」），省得再单独画一行标签
+    wrap.appendChild(f.suffix
+      ? h('div', { class: 'rowline' }, input, h('span', { class: 'hint', text: f.suffix }))
+      : input);
+    get = () => (input.value === '' ? undefined : Number(input.value));
+  } else if (f.type === 'textarea') {
+    const input = h('textarea', { rows: '3' });
+    input.value = cur === undefined ? '' : String(cur);
+    if (f.placeholder) input.placeholder = f.placeholder;
+    if (title) wrap.appendChild(title);
+    wrap.appendChild(input);
+    get = () => input.value;
+  } else if (f.type === 'list') {
+    // 一组行。两种形态，差别只在「一行里有什么」：
+    //   · 没写 item：一行就是一个字符串（一组待选文本）
+    //   · 写了 item：一行是几个子字段（比如「怎么比对」+「比什么」），
+    //     子字段的声明和 ui:fields 同形，所以复用同一个控件工厂
+    // 行放在自己的容器里，「再加一条」永远在最底下——把按钮和行混在一层里，
+    // 删掉某一行之后新加的那行会跑到按钮后面去。
+    const itemSpec = f.item;
+    // 哪一格填空了就说明这一行没内容：声明里标 required 的那个子字段。
+    // 免得用户点开「再加一条」又没填，往配置里落一行空壳。
+    const mustField = Object.keys(itemSpec || {}).find((k) => itemSpec[k].required);
+    const rowsBox = h('div', { class: 'frm' });
+    const addRow = (val) => {
+      const row = h('div', { class: 'condrow' });
+      let read;
+      if (!itemSpec) {
+        const input = h('input', { type: 'text' });
+        input.value = val === undefined ? '' : String(val);
+        row.appendChild(input);
+        read = () => input.value.trim();
+      } else {
+        const getters = {};
+        for (const [sn, sf] of Object.entries(itemSpec)) {
+          const cell = h('div', { class: 'condcell' });
+          const sv = val && typeof val === 'object' ? val[sn] : undefined;
+          getters[sn] = buildFieldInput(sn, { ...sf, title: '' },
+            sv === undefined ? sf.default : sv, cell);
+          row.appendChild(cell);
+        }
+        read = () => {
+          const out = {};
+          for (const sn of Object.keys(itemSpec)) out[sn] = getters[sn]();
+          return out;
+        };
+      }
+      row.appendChild(iconDelete('删掉这一条', () => { row.remove(); }));
+      row.__read = read;
+      rowsBox.appendChild(row);
+    };
+    const list = Array.isArray(cur) ? cur : (typeof cur === 'string' && cur ? [cur] : []);
+    for (const v of list) addRow(v);
+    const addBtn = h('button', {
+      class: 'mini', type: 'button', text: '＋ 再加一条',
+      onclick: () => addRow(itemSpec ? { ...(f.rowDefault || {}) } : ''),
+    });
+    const box = h('div', { class: 'frm' }, rowsBox, h('div', { class: 'rowline' }, addBtn));
+    if (title) wrap.appendChild(title);
+    wrap.appendChild(box);
+    if (f.hint) wrap.appendChild(h('div', { class: 'hint', text: f.hint }));
+    get = () => [...rowsBox.children].map((r) => r.__read()).filter((v) => {
+      if (!mustField) return v !== '';
+      if (!v || typeof v !== 'object') return false;
+      const must = v[mustField];
+      return must !== '' && must !== undefined && must !== null;
+    });
+  } else if (f.type === 'triggers') {
+    // 一组子对象（每个条件自带 when / 怎么比对 / 比什么）。子字段的声明在
+    // f.item 里，形状与 ui:fields 一样，所以可以无限层地复用本函数。
+    const itemFields = f.item || {};
+    const listBox = h('div', { class: 'frm' });
+
+    const renumber = () => {
+      [...listBox.children].forEach((c, i) => {
+        const n = c.querySelector('.tno');
+        if (n) n.textContent = `条件 ${i + 1}`;
+      });
+    };
+
+    const addTrigger = (t) => {
+      const box = h('div', { class: 'tcard' });
+      const tform = h('div', { class: 'frm' });
+      const getters = {};
+      const rows = {};
+      // inline 分组：声明了同一个 inline 值的字段并成一行（比如「怎么比对」的选择 +
+      // 匹配文本）。这是 schema 说的，页面不认识具体是谁和谁配对。
+      const groups = new Map();
+      for (const [tn, tf] of Object.entries(itemFields)) {
+        // 并排组：整组只画一行标题（取组内第一个有标题的字段），组内每个控件都不带标题。
+        // 各画一遍会让一行里冒出两个一样的标签；只让第一个带标题又会让后面的控件
+        // 顶到标题行上去，两列控件不在同一水平线上。
+        const tf2 = tf.inline ? { ...tf, title: '' } : tf;
+        const tw = h('div', { class: tf.inline ? 'fld fld-inline' : 'fld' });
+        const tcur = t && t[tn] !== undefined ? t[tn] : tf.default;
+        getters[tn] = buildFieldInput(tn, tf2, tcur, tw);
+        rows[tn] = tw;
+        if (tf.inline) {
+          if (!groups.has(tf.inline)) {
+            // 组容器自己就是横排：标题在上面，下面一行放控件
+            const g = h('div', { class: 'fld fld-inline-group' });
+            const line = h('div', { class: 'rowline' });
+            g.appendChild(line);
+            g.__line = line;
+            groups.set(tf.inline, { el: g, title: null });
+            tform.appendChild(g);
+          }
+          const grp = groups.get(tf.inline);
+          if (!grp.title && tf.title) {
+            grp.title = h('label', {}, h('b', { text: tf.title }));
+            grp.el.insertBefore(grp.title, grp.el.firstChild);
+          }
+          grp.el.__line.appendChild(tw);
+        } else {
+          tform.appendChild(tw);
+        }
+      }
+      // 子表单自己的 showIf（比如「安静多少秒」只在 when=idle 时出现）。
+      // 一行里并排了几个字段时，整行一个都不显示才隐藏这一行。
+      const sync = () => {
+        for (const [tn, tf] of Object.entries(itemFields)) {
+          if (!tf.showIf) continue;
+          const g = getters[tf.showIf.field];
+          rows[tn].hidden = !showOk(tf.showIf, g && g());
+        }
+        for (const grp of groups.values()) {
+          // 组里藏着的字段高度会塌一块，所以只按「看得见的」算：
+          // 组内还剩至少一个可见字段，这行就留着。
+          const kids = [...grp.el.__line.children];
+          grp.el.hidden = kids.length === 0 || kids.every((k) => k.hidden);
+        }
+      };
+      sync();
+      tform.addEventListener('change', sync);
+      tform.addEventListener('input', sync);
+
+      box.append(
+        h('div', { class: 'tcardhead' },
+          h('span', { class: 'tno' }),
+          iconDelete('删掉这一个', () => { box.remove(); renumber(); })),
+        tform);
+      box.__collect = () => {
+        const out = {};
+        for (const tn of Object.keys(itemFields)) {
+          if (rows[tn].hidden) continue;      // 藏起来的不写进去，理由同外层表单
+          out[tn] = getters[tn]();
+        }
+        return out;
+      };
+      listBox.appendChild(box);
+      renumber();
+    };
+
+    for (const t of (Array.isArray(cur) ? cur : [])) addTrigger(t);
+    const addBtn = h('button', {
+      class: 'mini', type: 'button', text: '＋ 添加一个',
+      onclick: () => addTrigger(null),
+    });
+    wrap.append(h('div', { class: 'frm' }, listBox, h('div', { class: 'rowline' }, addBtn)));
+    if (f.hint) wrap.appendChild(h('div', { class: 'hint', text: f.hint }));
+    get = () => [...listBox.children].map((c) => c.__collect()).filter(Boolean);
+  } else {
+    const input = h('input', { type: 'text' });
+    input.value = cur === undefined ? '' : String(cur);
+    if (f.placeholder) input.placeholder = f.placeholder;
+    if (title) wrap.appendChild(title);
+    wrap.appendChild(input);
+    get = () => input.value;
+  }
+
+  // switch 的标题在行内，list / triggers 的提示自己加过了——其余字段补一句说明
+  if (!['switch', 'list', 'triggers'].includes(f.type) && f.hint) {
+    wrap.appendChild(h('div', { class: 'hint', text: f.hint }));
+  }
+  return get;
+}
+
+document.getElementById('pol-cancel').addEventListener('click', () => {
+  document.getElementById('pol-dlg').close();
+  polDialogState = null;
+});
+document.getElementById('pol-ok').addEventListener('click', () => {
+  const st = polDialogState;
+  if (!st) return;
+  const list = (scopeValues(st.scope)[st.key] || []).slice();
+  if (st.index === null) list.push(st.collect());
+  else list[st.index] = st.collect();
+  document.getElementById('pol-dlg').close();
+  polDialogState = null;
+  st.write(list);
+});
 
 // 「通用配置 / 飞书消息」这两页的 id 与标题来自 schema.pages（kernel/config.js 的
 // PAGES），页面里不写死。每个字段属于哪一页由它自己的 `ui:page` 决定。
@@ -667,14 +1448,15 @@ function renderPanel(scope) {
   const pageId = isTopPage ? scope.slice(5) : null;
   const meta = isTopPage ? null : (S.schema.plugins[scope] || {});
 
+  // 页面说明不占标题后面那一行，收进标题右边的「?」里：标题行只留页名，
+  // 视线不会被一段灰字切断；想看说明悬停即可。配置文件路径侧栏底部已经有了，这里不再重复。
   if (isTopPage) {
     const pm = pageMeta(pageId) || { title: pageId, description: '' };
     titleEl.textContent = pm.title;
-    subtitleEl.textContent = pm.description || S.configFile || '';
+    setSubtitleTip(pm.description || '');
   } else {
     titleEl.textContent = meta.name || scope;
-    subtitleEl.textContent = [meta.description || '', meta.core ? '内置插件' : '']
-      .filter(Boolean).join('　·　');
+    setSubtitleTip([meta.description || '', meta.core ? '内置插件' : ''].filter(Boolean).join('　·　'));
   }
 
   pageEl.textContent = '';
@@ -725,6 +1507,16 @@ function renderPanel(scope) {
   document.getElementById('btn-save').disabled = !S.writable;
   document.getElementById('btn-save-restart').disabled = !S.writable;
   document.getElementById('btn-preview').disabled = !S.writable;
+  // 这一页一项默认值都没有时（全是没有 default 的字段）就不摆这个按钮
+  document.getElementById('btn-reset-page').hidden = !pageFields(scope).some(
+    (f) => scopeDefaults(f.scope)[f.key] !== undefined);
+}
+
+// 某一页 / 某个插件页上的全部字段，两种 scope 一起归一成同一张表。
+// 卡片编辑器、页级「恢复默认」都用它，免得各算一遍算漏。
+function pageFields(scope) {
+  if (scope && scope.startsWith('page:')) return fieldsOfPage(scope.slice(5));
+  return Object.entries(propsOfPlugin(scope)).map(([k, s]) => ({ scope, key: k, spec: s }));
 }
 
 // 外观：明暗。**存在浏览器本地**（localStorage），不写进 config.json。
@@ -747,6 +1539,26 @@ function applyTheme(v) {
   else delete document.documentElement.dataset.theme;
   try { localStorage.setItem(THEME_KEY, v); } catch (_) {}
 }
+
+// 侧栏收起状态：跟主题一样只存在这台机器的这个浏览器里（窗口窄的时候人想多看点正文）
+const SIDE_KEY = 'fbc-side-rail';
+const asideEl = document.querySelector('aside');
+
+function applySide(rail) {
+  asideEl.classList.toggle('rail', !!rail);
+  const btn = document.getElementById('btn-side');
+  if (btn) {
+    // 箭头指向「点了会往哪边动」：展开时朝左（收起），收起时朝右（展开）
+    btn.textContent = rail ? '»' : '«';
+    btn.title = rail ? '展开侧栏' : '收起侧栏';
+    btn.setAttribute('aria-expanded', String(!rail));
+  }
+  try { localStorage.setItem(SIDE_KEY, rail ? '1' : '0'); } catch (_) {}
+}
+
+document.getElementById('btn-side').addEventListener('click', () => {
+  applySide(!asideEl.classList.contains('rail'));
+});
 
 function buildAppearanceCard() {
   const cur = currentTheme();
@@ -824,6 +1636,8 @@ function buildNav() {
     for (const [scope, name, ico] of items) {
       const btn = h('button', {
         type: 'button', dataset: { scope },
+        // 收起侧栏后只剩图标，名字得靠 title 才看得到
+        title: name,
         // 清提示放在点击里，不放 select() 里：保存成功后会重渲染并再调一次 select()，
         // 那样刚显示出来的「已写入 N 处改动」会立刻被自己清掉。
         onclick: () => { select(scope); showMsg(''); },
@@ -1012,6 +1826,24 @@ async function load(keepScope) {
   select(want);
 }
 
+// 「恢复本页默认」：一项一个按钮会排成一列，还把输入框都挤窄了；
+// 恢复默认本来就是整页级的动作。只改草稿，仍然要点保存才落盘。
+document.getElementById('btn-reset-page').addEventListener('click', () => {
+  if (!active) return;
+  const fields = pageFields(active);
+  let n = 0;
+  for (const f of fields) {
+    const def = scopeDefaults(f.scope)[f.key];
+    if (def === undefined) continue;
+    setDraft(f.scope, f.key, JSON.parse(JSON.stringify(def)));
+    n += 1;
+  }
+  if (!n) return showMsg('这一页没有可恢复的默认值');
+  markDirty();
+  renderPanel(active);
+  showMsg(`已把本页 ${n} 项恢复成默认值，点「保存」才写入`);
+});
+
 document.getElementById('btn-preview').addEventListener('click', () => preview(false, false));
 document.getElementById('btn-save').addEventListener('click', () => preview(true, false));
 document.getElementById('btn-save-restart').addEventListener('click', () => preview(true, true));
@@ -1020,6 +1852,13 @@ dlgApply.addEventListener('click', apply);
 
 // 先把主题贴上去再渲染，避免浅色闪一下再变深
 applyTheme(currentTheme());
+try { applySide(localStorage.getItem(SIDE_KEY) === '1'); } catch (_) { applySide(false); }
+
+// 页面开着就替它保活：服务端「15 分钟没人操作就退出」是按请求算的，
+// 光开着窗口不算。没有这个心跳，隔一会儿回来点保存只会看到「连不上」。
+setInterval(() => {
+  fetch('/ping', { cache: 'no-store' }).catch(() => {});
+}, 5 * 60000);
 load();
 </script>
 </body>

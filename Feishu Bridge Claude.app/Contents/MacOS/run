@@ -1,0 +1,23 @@
+#!/bin/sh
+# 双击 .app 打开配置页。
+#
+# 只做一件事：找到项目根目录，交给 setup/launch-ui.sh。
+# 启动、复用已在跑的实例、开浏览器都在 setup/launch-ui.js 里，Windows 的 exe
+# 和 Linux 的 .desktop 走的也是同一条路，三边行为一致。
+#
+# 项目根不按「往上几层」硬算：这个 .app 就放在根目录，但有人可能把整个项目挪走，
+# 或者把 .app 拖到别处。所以从自己所在的位置一路往上找，谁能看到
+# setup/launch-ui.js 谁就是根——换位置不用改脚本。
+DIR=$(cd "$(dirname "$0")" && pwd)
+while [ ! -f "$DIR/setup/launch-ui.js" ]; do
+  UP=$(dirname "$DIR")
+  [ "$UP" = "$DIR" ] && break        # 到根了还不是，别再转圈
+  DIR="$UP"
+done
+
+if [ ! -f "$DIR/setup/launch-ui.js" ]; then
+  osascript -e 'display alert "找不到项目目录" message "请把这个 .app 放回 feishu-bridge-claude 项目目录里，再双击。"' >/dev/null 2>&1
+  exit 1
+fi
+
+exec sh "$DIR/setup/launch-ui.sh"
