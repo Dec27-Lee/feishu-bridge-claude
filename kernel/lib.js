@@ -804,6 +804,28 @@ function writeThreadRoot(sessionId, rootMessageId, threadId, extra) {
     JSON.stringify({ sessionId, rootMessageId, threadId, at: Date.now(), ...(extra || {}) }), 'utf8');
 }
 
+// 映射表有 14 天 TTL，threads 文件却永久保留；话题映射一旦缺失或过期，
+// 消息里的 thread_id 就查不到归属，会被当成新话题。路由用它兜底。
+function findSessionByThread(threadId) {
+  if (!threadId) return null;
+  const dir = path.join(DATA_DIR, 'threads');
+  if (!fs.existsSync(dir)) return null;
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.endsWith('.json')) continue;
+    try {
+      const r = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+      if (r.threadId !== threadId) continue;
+      const s = readSession(r.sessionId);
+      return {
+        sessionId: r.sessionId,
+        sessionName: (s && s.name) || String(r.sessionId).slice(0, 8),
+        cwd: (s && s.cwd) || '',
+      };
+    } catch (_) {}
+  }
+  return null;
+}
+
 // 把话题根消息置顶。群一多，新窗口的话题很容易被刷到看不见的地方；
 // 置顶后能在会话列表的「置顶」里直接找到。机器人置顶实测可行（operator 记为 app_id）。
 // 置顶是「改善」不是「必须」：失败的常见原因是群设置里限制成员置顶，不影响收发。
@@ -927,7 +949,7 @@ function lastUserInput(file, maxBytes = 4 * 1024 * 1024) {
 module.exports = {
   cleanup,
   lastUserInput,
-  readThreadRoot, writeThreadRoot, pinThreadRoot,
+  readThreadRoot, writeThreadRoot, pinThreadRoot, findSessionByThread,
   discoverWorkspaces, normalizePath, aliasIndex, isTrusted, discoverSessions,
   workspaceKey, trustWorkspace,
   tailStats: transcriptTotals, transcriptTotals, contextWindowSize, contextBar, statsLine, formatTokens,

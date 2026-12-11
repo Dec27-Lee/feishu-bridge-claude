@@ -40,7 +40,13 @@ async function handleEvent(ev) {
   // 话题路由：通知以话题形式发出，用户在话题里连续发言时靠 thread_id 识别
   if (!mapping && threadId) {
     mapping = lib.readMapping().get(threadId);
-    if (mapping) lib.log('bridge', `按话题 ${threadId} 路由`);
+    if (mapping) {
+      lib.log('bridge', `按话题 ${threadId} 路由`);
+    } else {
+      // 映射表 14 天过期、历史卡片开创的话题也可能漏写；threads 文件永久保留，用它兜底
+      mapping = lib.findSessionByThread(threadId);
+      if (mapping) lib.log('bridge', `按话题文件 ${threadId} 路由到 ${mapping.sessionId.slice(0, 8)}`);
+    }
   }
 
   // 免引用直发：仅在单聊里回退到"最近在聊的那个窗口"。

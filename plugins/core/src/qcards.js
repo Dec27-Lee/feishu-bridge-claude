@@ -290,11 +290,38 @@ function commitMulti(qid, qi) {
   return answerOne(qid, qi, value);
 }
 
+// 卡片消息本身也要登记映射：否则用户「引用这张卡」回复时 reply_to 命不中，
+// 只能靠话题路由；话题映射一旦缺失，就会被当成新话题。
+function mappingBase(rec) {
+  const s = lib.readSession(rec.sessionId);
+  return {
+    sessionId: rec.sessionId,
+    sessionName: (s && s.name) || String(rec.sessionId).slice(0, 8),
+    cwd: rec.cwd || (s && s.cwd) || '',
+    createdAt: Date.now(),
+  };
+}
+
+// 飞书话题的主标题取自根消息的卡片头。卡片开话题时把会话名带上，
+// 否则话题列表里只剩「需要你来选」，认不出这棵树属于哪个窗口。
+function withSessionTitle(card, name) {
+  const t = card && card.header && card.header.title && card.header.title.content;
+  if (!t || !name) return card;
+  return {
+    ...card,
+    header: {
+      ...card.header,
+      title: { tag: 'plain_text', content: `${name} · ${t}` },
+    },
+  };
+}
+
 // 卡片发到哪：优先该窗口的话题；窗口还没话题时发到群里自成一条。
 // noticeOnly（人在电脑前）走的是另一张卡：纯提醒、不带按钮。
 function sendQuestionCard(rec) {
   const card = rec.noticeOnly ? buildNoticeCard(rec)
     : (rec.kind === 'permission' ? buildPermissionCard(rec) : buildQuestionCard(rec));
+  const base = mappingBase(rec);
   const saved = lib.readThreadRoot(rec.sessionId);
   if (saved && saved.rootMessageId) {
     const res = lib.larkSync(['im', '+messages-reply', '--as', 'bot',
@@ -302,17 +329,31 @@ function sendQuestionCard(rec) {
       '--msg-type', 'interactive', '--content', JSON.stringify(card)]);
     if (!res || !res.ok || !res.data) return null;
     // lark-cli 这里回的是 { chat_id, create_time, message_id }，字段名是下划线
-    return { messageId: res.data.message_id, threadId: res.data.thread_id || null };
+    const out = { messageId: res.data.message_id, threadId: res.data.thread_id || null };
+    lib.appendMapping({ ...base, feishuMessageId: out.messageId });
+    // 历史记录可能只写了 threads、漏了 mapping；这里顺手补上，避免老话题永远路由不到
+    if (saved.threadId && !lib.readMapping().has(saved.threadId)) {
+      lib.appendMapping({ ...base, feishuMessageId: saved.threadId, via: 'thread' });
+    }
+    return out;
   }
 
   // 这个窗口还没有话题（典型：在终端里手动开的窗口，还没从飞书发过消息）。
   // 卡片会在群里自成一颗新话题——那就把它登记成该窗口的话题，
   // 否则紧接着 notify 也认为「没有话题」，再开一棵，同一个窗口的消息散在两处。
-  const sent = sendCardNewTopic(card);
+  const sent = sendCardNewTopic(withSessionTitle(card, base.sessionName));
   if (sent && sent.messageId && sent.threadId) {
     lib.writeThreadRoot(rec.sessionId, sent.messageId, sent.threadId, {
       fromAiTitle: true, userPicked: true, via: 'card',
     });
+    // 与 launch/notify 保持一致：卡片消息和话题两条映射都要写，
+    // 否则用户在这棵话题里直接发言会被路由当成新话题。
+    lib.appendMapping({ ...base, feishuMessageId: sent.messageId });
+    lib.appendMapping({ ...base, feishuMessageId: sent.threadId, via: 'thread' });
+    if (settings.get('pinTopics') !== false) {
+      const pin = lib.pinThreadRoot(sent.messageId);
+      if (!pin.ok) lib.log('bridge', `提问卡片话题置顶失败（不影响收发）: ${pin.error}`);
+    }
     lib.log('bridge', `把新话题 ${sent.threadId} 绑定到 ${rec.sessionId.slice(0, 8)}（由卡片开创）`);
   }
   return sent;
