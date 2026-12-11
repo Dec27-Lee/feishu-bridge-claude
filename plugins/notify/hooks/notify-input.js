@@ -150,6 +150,11 @@ if (res && res.ok && res.data && res.data.message_id && !(saved && saved.rootMes
       lib.writeThreadRoot(sessionId, res.data.message_id, item.thread_id, {
         fromAiTitle: true, userPicked: true, via: 'notification',
       });
+      // 话题 id 也要进映射：话题内直接发言靠它路由（route.js 只查 mapping）
+      lib.appendMapping({
+        feishuMessageId: item.thread_id, sessionId, sessionName: name, cwd,
+        createdAt: Date.now(), via: 'thread',
+      });
       lib.log('input', `把新话题 ${item.thread_id} 绑定到 ${String(sessionId).slice(0, 8)}（由通知开创）`);
     }
   } catch (e) { lib.log('error', `通知话题归属登记失败: ${e.message}`); }
